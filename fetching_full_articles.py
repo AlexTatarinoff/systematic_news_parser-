@@ -16,7 +16,11 @@ from bs4 import BeautifulSoup
 from datetime import datetime, date, timezone
 from psycopg2.extras import execute_values
 
-from db_functions import update_launches_table
+from db_functions import (
+    update_launches_table,
+    get_last_n_urls,
+    
+)
 
 # вариант с запуском на Kaggle
 from kaggle_secrets import UserSecretsClient
@@ -73,41 +77,10 @@ FAILED_LINKS_TRIES = 3
 # =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-= #
 
 
-# "базового" урла нам здесь не понадобится - будем забирать урл из БД
-# могли бы использовать только id, но так чуть удобнее...
-
-def GetLastNUrls(db_params, table_name, n_articles) -> list:
-    '''
-    Забираем ещё не обработанные брифы - то есть те, в которых флаг has_full_text
-    стоит в фолс
-    '''
-    print(f'Подключаемся к таблице {table_name}, чтобы забрать {n_articles} записей без полного текста...')
-    # апд26.11 всего 1 условие - и мёртвые урлы больше не тревожим ...AND inaccessible = FALSE
-    try:
-        conn = psycopg2.connect(**db_params)
-        cursor = conn.cursor()
-        sql_query = f'''
-        SELECT article_id, url FROM {table_name}
-        WHERE has_full_text = FALSE AND inaccessible = FALSE
-        ORDER BY published_at ASC
-        LIMIT {n_articles}
-        '''
-        cursor.execute(sql_query)
-        raw_data = cursor.fetchall()
-        print(f'☑ Успешно получено записей: {len(raw_data)}')
-    except Exception as e:
-        print(f'Не удалось подключиться или выполнить запрос в БД, таблица {table_name}. Ошибка {e}')
-        return None
-    finally: # при любом исходе - дверь за собой закрываем
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): conn.close()
-
-    return raw_data
-
 
 # ----- Вытащил проверку тэгов на новизну и добавление их в отд. функцию, больно здоровая выходит -----
 
-def AddingNewTags(tags_json):
+def AddingNewTags(tags_json, db_params):
     """
     Определяем, есть ли среди присланных тэгов новые (напом., в "тэге" 3 составляющих -
     имя, урл, урл картинки, уник определяется урлом), и вносим в таблицу, если естьчо.
@@ -144,7 +117,7 @@ def AddingNewTags(tags_json):
     # END --- под-функция для сплитования урла тэга -----
 
     try:
-        conn = psycopg2.connect(**DB_PARAMS)
+        conn = psycopg2.connect(**db_params)
         cursor = conn.cursor()
         print('Успешно подключились к БД для работы над тэгами.')
         # определение новых тэгов. дюже сложный sql, не стал возиться с pandas и попросил Иишку, как сделать в sql:)
@@ -235,7 +208,7 @@ def SavingFullArticles_DB(fetched_articles, db_params, table_name):
         # --------- МАТЧИМ каждый ТЭГ с айди статьи и заносим в кросс-таблицу ------------
         if len(tags_to_check) > 0:  # случай с нулём тэгов предусмотрели. очень маловероятно, ну да ок
             # если всё норм, в след. переменной будет список вставленных id_tags или пустой лист (нет новых тэгов), False там м.б. только в случае траблов
-            is_tag_ok = AddingNewTags(tags_to_check)
+            is_tag_ok = AddingNewTags(tags_to_check, db_params=db_params)
             if is_tag_ok == False:
                 print('КРИТИЧНО: Возникли проблемы в процессе проверки тэгов на новизну, все данные по статьям добавлены не будут')
                 return False
@@ -613,10 +586,10 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
 
 def main(articles_to_fetch=1):
     # забираем последние N необработанных брифов
-    articles_to_parse = GetLastNUrls(DB_PARAMS, TABLE_NAME_ARTICLES, articles_to_fetch)
+    articles_to_parse = get_last_n_urls(DB_PARAMS, TABLE_NAME_ARTICLES, articles_to_fetch)
     if len(articles_to_parse) < 1:
         print('Обрабатывать нечего! Отдыхаем.')
-        return
+        return '', 0, True    # статьи, кол-во мёртвых ссылок, всё ли было Ок
 
     is_parse_or_db_ok = True
 
@@ -655,7 +628,6 @@ def main(articles_to_fetch=1):
 
 if __name__ == '__main__':
     main()
-    # pass
 
 '''
 22.11 УЖЕ НЕСКОЛЬКО РАЗ НЕТ КОННЕКТА К ОДНОЙ НОВОСТИ, ВИДИМО УДОЛИЛИ
