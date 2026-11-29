@@ -1,20 +1,22 @@
+# %% [code]
 # Скрипт для собирания полных данных из статей блогов (полный текст, тэги)
-
-# 22.11 9:23 "Чистый" скрипт, в новом файле под старым названием fetching_full_article
-# 28.11 мэйн приведён к состоянию для запуска извне
 
 import time
 import math
 import random
 import requests
 import json
+import re
+
 import pandas as pd
 import numpy as np
+import psycopg2
+
 from bs4 import BeautifulSoup
 from datetime import datetime, date, timezone
-import re
-import psycopg2
 from psycopg2.extras import execute_values
+
+from db_functions import update_launches_table
 
 # вариант с запуском на Kaggle
 from kaggle_secrets import UserSecretsClient
@@ -41,6 +43,7 @@ TABLE_NAME_BLOGS = 'blogs'
 TABLE_NAME_FULL_ARTICLES = 'articles_content'
 TABLE_NAME_TAGS = 'tags'
 TABLE_NAME_FAILED_LINKS = 'failed_links'
+TABLE_LAUNCHES = 'scripts_launches'
 
 # |%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
@@ -109,7 +112,6 @@ def AddingNewTags(tags_json):
     Определяем, есть ли среди присланных тэгов новые (напом., в "тэге" 3 составляющих -
     имя, урл, урл картинки, уник определяется урлом), и вносим в таблицу, если естьчо.
     На вход: список из тьюплов словарей - тэгов (в виде джсона), т.е. ({тут тэги статьи}, )
-
     На выходе: айдишники добавленных тэгов or ничего or False если были траблы
     """
 
@@ -121,8 +123,7 @@ def AddingNewTags(tags_json):
         на 3 части: имя, тип сущности, вид спорта
         Возвращаем: тьюпл сих вещей или все Ноны
         """
-        import re
-
+        
         url_parts = re.findall(r'[^/]+', url)
         eng_name, entity_type, entity_sport = None, None, None
         if not url_parts:
@@ -167,7 +168,7 @@ def AddingNewTags(tags_json):
             SELECT DISTINCT eth.name, eth.url, eth.img
             FROM expanded_tags AS eth
             LEFT JOIN {TABLE_NAME_TAGS} AS t ON t.tag_url = eth.url
-            WHERE t.tag_id IS NULL; -- Фильтруем: только те, которых нет в базе
+            WHERE t.tag_id IS NULL -- Фильтруем: только те, которых нет в базе
         """
 
         execute_values(cursor, find_new_tags_query, tags_json)
@@ -224,43 +225,50 @@ def SavingFullArticles_DB(fetched_articles, db_params, table_name):
 
     # тэги у нас в 4-ом айтеме присылаемой инфы. разворачиваем так, чтобы
     # каждый тэг был в собственном тьюпле, из какой статьи он - не важно
-    tags_to_check = [(item[4], ) for item in fetched_articles]
-    # если всё норм, в след. переменной будет список вставленных id_tags или пустой лист (нет новых тэгов), False там м.б. только в случае траблов
-    is_tag_ok = AddingNewTags(tags_to_check)
-    if is_tag_ok == False:
-        print('КРИТИЧНО: Возникли проблемы в процессе проверки тэгов на новизну, все данные по статьям добавлены не будут')
-        return False
+    tags_to_check = [(item[4], ) for item in fetched_articles if item[4]]  # на этом этапе пустые тэги надо выкинуть
+
     try:
         conn = psycopg2.connect(**db_params)
         cursor = conn.cursor()
         print(f"Успешно подключились к БД для записи статей в таблицу {table_name}")
 
         # --------- МАТЧИМ каждый ТЭГ с айди статьи и заносим в кросс-таблицу ------------
-        # тоже суровый sql, повозился сам, да спросил у иишки...
-        tag_article_linking_query = '''
-            WITH data_source AS (
-                SELECT article_id, t_json::JSONB AS raw_json
-                FROM (VALUES %s) AS ds (article_id, full_text, chars_count, words_count, t_json, images_count, images_urls)
-            ),
-            expanded_tags AS (
-                SELECT
-                    ds.article_id,
-                    j->>'tag_name' AS name,
-                    j->>'tag_url'  AS url,
-                    j->>'tag_img'  AS img
-                FROM data_source AS ds
-                CROSS JOIN LATERAL jsonb_array_elements(ds.raw_json) AS j
-            )
-            SELECT DISTINCT
-                eth.article_id,
-                t.tag_id
-            FROM expanded_tags AS eth
-            JOIN tags AS t ON t.tag_url = eth.url;
-            '''
-        execute_values(cursor, tag_article_linking_query, fetched_articles)
-        tags_results = [row for row in cursor]
-        print(f'...вставлено {len(tags_results)} соответствий |id_статьи-id_тэга| в таблицу связей.')
-
+        if len(tags_to_check) > 0:  # случай с нулём тэгов предусмотрели. очень маловероятно, ну да ок
+            # если всё норм, в след. переменной будет список вставленных id_tags или пустой лист (нет новых тэгов), False там м.б. только в случае траблов
+            is_tag_ok = AddingNewTags(tags_to_check)
+            if is_tag_ok == False:
+                print('КРИТИЧНО: Возникли проблемы в процессе проверки тэгов на новизну, все данные по статьям добавлены не будут')
+                return False
+            # тоже суровый sql, повозился сам, да спросил у иишки...
+            tag_article_linking_query = '''
+                WITH data_source AS (
+                    SELECT article_id, t_json::JSONB AS raw_json
+                    FROM (VALUES %s) AS ds (article_id, full_text, chars_count, words_count, t_json, images_count, images_urls)
+                ),
+                expanded_tags AS (
+                    SELECT
+                        ds.article_id,
+                        j->>'tag_name' AS name,
+                        j->>'tag_url'  AS url,
+                        j->>'tag_img'  AS img
+                    FROM data_source AS ds
+                    CROSS JOIN LATERAL jsonb_array_elements(ds.raw_json) AS j
+                )
+                SELECT DISTINCT
+                    eth.article_id,
+                    t.tag_id
+                FROM expanded_tags AS eth
+                JOIN tags AS t ON t.tag_url = eth.url;
+                '''
+            execute_values(cursor, tag_article_linking_query, fetched_articles)                
+            tags_results = [row for row in cursor]
+            print(f'...вставлено {len(tags_results)} соответствий |id_статьи-id_тэга| в таблицу связей.')
+            
+        else:
+            print('''
+ВНИМАНИЕ: в присланных данных тэгов нет вообще, обрабатывать ничего не нужно.
+Если парсилось несколько статей, это сигнал проверить парсер: отсутствие тэгов в неск. статьях подряд маловероятно!
+''')
         # ------------ ВСТАВКА непосредственно, самое простое :) ---------------
         query = f"""
             INSERT INTO {table_name} (
@@ -410,18 +418,26 @@ def parse_fullarticle_page(bs_tree, art_url):
 
     # -------  РАЗБИРАЕМ ТЕКСТ ------- #
 
-    if bs_tree.find('div', class_='document-header__title'):
-        art_title = bs_tree.find('div', class_='document-header__title').text
-
+    art_title = bs_tree.find('div', class_='document-header__title')
+    if art_title:
+        art_title = art_title.text
+    else:
+        print('ВАЖНО: при парсинге не найден заголовок статьи, проверьте класс div\'a')
+        art_title = ''
+            
     full_article = bs_tree.find('div', class_="post-body")
 
     if not full_article:
-        print(f'КРИТИЧНО: тэгов полной статьи не обнаружно на странице {art_url}, выходим')
-        return
+        print(f'КРИТИЧНО: полной статьи не обнаружно на странице {art_url}, выходим')
+        return None
 
     # разбираем весь текст по параграфам (.get_text() не юзаем, в новостях попадались карточки матчей)
     full_text_html = full_article.find_all('p', class_='sb-paragraph sb-paragraph--regular')
-
+    
+    if not full_text_html:
+        print(f'КРИТИЧНО: параграфов полной статьи не обнаружно на странице {art_url}, выходим')
+        return None
+    
     full_text = ''
     for paragraph in full_text_html:
         full_text += paragraph.text + ' '
@@ -429,8 +445,8 @@ def parse_fullarticle_page(bs_tree, art_url):
     # отделяем заголовок (я поставил просто перенос, иишка посоветовала добавить второй и чуток маркдауна:)
     full_text = '# '+ art_title + '\n\n' + clean_parsed_news(full_text)
 
-    chars_count = len(full_text)
-    words_count = len(full_text.split())
+    chars_count = len(full_text) - 4 # поправка на хэш и 2 перевода строки, см. выше :) Кст: переводы строки СЧИТАЮТСЯ эа символы, поэтому не совсем точное тут...
+    words_count = len(full_text.split()) - 1  # аналогично.
 
     # ------- РАЗБИРАЕМ КАРТИНКИ ------- #
 
@@ -458,11 +474,16 @@ def parse_fullarticle_page(bs_tree, art_url):
             else:
                 print(f'ВАЖНО: не найден тэг img там, где предполагается картинка! Проверьте тэг figure в тексте статьи (class_="post-body") на странице {art_url}')
                 continue
-        # 1. Считаем количество для ML-фичи
+        # количество картинок, может пригодиться для ML-фичи, и для стат интересно
         images_count = len(url_pics)
-        # 2. Переводим список в JSON-строку для базы
+        # переводим список в JSON-строку для базы
         images_json = json.dumps(url_pics, ensure_ascii=False)
-
+    else:
+        # оставил просто чтобы помнить, что отсутствие картинок - это нормально :) 
+        #    мы не поймаем момент, когда хтмл-класс для картинок поменяли, если не смотрим глазами статью и результат...
+        # print('ВАЖНО: при парсинге не найдены картинки...)
+        pass
+        
     # ------- РАЗБИРАЕМ ТЭГИ ------- #
 
     tags_list = []
@@ -488,7 +509,7 @@ def parse_fullarticle_page(bs_tree, art_url):
                 print(f'У новостного тэга на странице {art_url} нет гиперссылки')
         # Это апдейт - сразу переводим в json, чтобы беспроблемно закинуть в БД
         tags_list = json.dumps(tags_list, ensure_ascii=False)
-
+    # print('text:', full_text, chars_count, words_count, tags_list, images_count, images_json)
     return (full_text, chars_count, words_count, tags_list, images_count, images_json)
 
 # ----- вспомогательный генератор батчей -----
@@ -520,8 +541,8 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
     # счётчики. особо не нужны, но пусть остаются
     articles_parsed = 0
     missed_articles = 0
-    pages_downloaded = 0
     missed_pages = 0
+    pages_downloaded = 0
     total_batches_num = 1 + len(urls_for_fetching) // pref_batch
 
     print('='*27, 'Запускаем парсер...', '='*27)
@@ -556,7 +577,7 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
 
                 tree = BeautifulSoup(response.content, 'html.parser')
                 one_full_article = parse_fullarticle_page(tree, url[1])
-                # если новость (1-й элемент возврата) не нашли на этой странице, выходим
+                # если новость (1-й элемент возврата) не нашли на этой странице, скипаем (например, статья с расписанием или ТЭГИ\КЛАССЫ изменили)
                 if not one_full_article:
                     print(f'ВАЖНО: Не нашли статьи на странице {url[1]}')
                     missed_articles += 1
@@ -567,8 +588,9 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
                 articles_parsed += 1
 
             except requests.exceptions.RequestException as e:
-                print(f"Ошибка при запросе {url[1]}: {e}")
-                missed_pages += 1
+                print(f"Ошибка при запросе по адресу {url[1]}: {e}")
+                missed_pages += 1 
+                missed_articles += 1 # потому что флаг, что всё ОК, ориентируется на мисст артиклс, и странно, что при отсутствии коннекта он рапортует, что скрипт побегал нормально :)
                 continue
 
             # рандомная пауза между урлами в батче
@@ -586,35 +608,8 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
     обработано статей: {articles_parsed}, не найдено статей на страницах: {missed_articles}''')
     print('='*75)
 
-    return all_full_articles, dead_links
+    return all_full_articles, dead_links, missed_articles
 
-# try:
-#     conn = psycopg2.connect(**DB_PARAMS)
-#     cursor = conn.cursor()
-#     cursor.execute("SET TIME ZONE 'Europe/Moscow';")
-
-#     # last_tried, total_tries - есть дефолтные, поэтому можно не задавать
-#     query = f'''
-#     SELECT * FROM {TABLE_NAME_ARTICLES}
-#     WHERE inaccessible = TRUE
-#     LIMIT 5
-#     '''
-
-#     # query = f'''
-#     # TRUNCATE TABLE {TABLE_NAME_FAILED_LINKS} RESTART IDENTITY;
-#     # '''
-
-#     cursor.execute(query)
-#     conn.commit()
-#     ss = cursor.fetchall()
-#     print(ss)
-
-# except Exception as e:
-#     print(f'Не удалось подключиться или выполнить запрос в БД, таблица. Ошибка:\n {e}')
-
-# finally: # при любом исходе - дверь за собой закрываем
-#     if 'cursor' in locals(): cursor.close()
-#     if 'conn' in locals(): conn.close()
 
 def main(articles_to_fetch=1):
     # забираем последние N необработанных брифов
@@ -623,10 +618,14 @@ def main(articles_to_fetch=1):
         print('Обрабатывать нечего! Отдыхаем.')
         return
 
-    # ...отправляем их в ПАРСЕР
-    arts, dlinks = urls_pages_batch_processing(articles_to_parse)
-    start_time_get = time.perf_counter()
+    is_parse_or_db_ok = True
 
+    # ...отправляем их в ПАРСЕР
+    arts, dlinks, missed_articles = urls_pages_batch_processing(articles_to_parse)
+    if missed_articles > 0:
+        is_parse_or_db_ok = False
+
+    start_time_get = time.perf_counter()
     # если парсеру встретились недоступные урлы, будем заносить...
     if len(dlinks) > 0:
         print('Обновляем данные по недоступным статьям...')
@@ -644,12 +643,19 @@ def main(articles_to_fetch=1):
         else:
             print('ВАЖНО: Сохранение в БД не получилось, пытаемся сохранить в JSON...')
             SavingFullArticles_JSON(arts)
-            
-    return arts, dlinks
+            is_parse_or_db_ok = False
+
+    update_launches_table(
+        DB_PARAMS, TABLE_LAUNCHES, 'fetching_full_articles', 
+        is_parse_or_db_ok, articles_to_fetch
+    )
+
+    return arts, dlinks, is_parse_or_db_ok
 
 
 if __name__ == '__main__':
     main()
+    # pass
 
 '''
 22.11 УЖЕ НЕСКОЛЬКО РАЗ НЕТ КОННЕКТА К ОДНОЙ НОВОСТИ, ВИДИМО УДОЛИЛИ
