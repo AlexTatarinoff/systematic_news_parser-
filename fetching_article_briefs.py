@@ -1,9 +1,9 @@
-# 28 11 поправил ошибку, что константы не переопределялись через задание значений извне
+# 30.11 поправки для "нулевого запуска". простой фильтр для статей == all
 # %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 # Скрипт для забирания кратких данных ("брифов") статей из "Популярного"
 # %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-# - предусмотрены разные режимы запуска, на Кэггл юзаем только Nпоследних
+# - предусмотрены разные режимы запуска
 # - нет :) //Сперва отправляемся в БД и забираем дату посл. записанной статьи
 # - Коннект к спортсу и парсим аккуратно, батчами по 20
 # - Если не получилось спарсить, выходим
@@ -14,14 +14,18 @@ import math
 import random
 import requests
 import json
+import re
+import sys
+import traceback
+
 import pandas as pd
 import numpy as np
 from datetime import datetime, date, timezone, timedelta
-import re
-import sys
 import psycopg2
 from psycopg2.extras import execute_values
-import traceback
+
+# выносим функции работы с бд отдельно
+from db_functions import update_launches_table
 
 # вариант с запуском на Kaggle
 from kaggle_secrets import UserSecretsClient
@@ -91,6 +95,11 @@ ARGS_ALL_ARTICLES = {
 
 
 # |%%%%%%%%%%%%%%%%%% РЕЖИМ ПАРСИНГА ПО УМОЛЧАНИЮ %%%%%%%%%%%%%%%%%%%|
+
+# случай, когда мы запускаем парсер на пустой новёхонькой базе.
+# пока влияет только на то, будут ли соответствия "id - название канала" НОВЫЕ, а не прописанные в моём json'e
+FRESH_START = False
+
 PARSE_MODE = 'till_last_saved'
 # PARSE_MODE = 'n_last_articles'
 # PARSE_MODE = 'till_certain_date'
@@ -101,6 +110,12 @@ PARSE_UNTIL = '2026-10-15 00:00'
 # для режима "скачать последние N статей" ('N_last_articles') нужно вручную задать след. константу
 # не забываем, что реальное кол-во забранных статей будет кратно десяти: задали 3 - получили 10, задали 11 - держите 20
 ARTICLES_TO_FETCH = 40
+
+# простой фильтр для секции "все статьи" ("новые" для спортса). там много мусора, поэтому он имеет смысл
+class ALL_ARTICLES_FILTER:
+    likes = 1  # кол-во лайков должно быть больше этого числа, предельно мягко пока 
+    total = 0  # НЕ ЮЗАЕТСЯ. чтобы не путать, на спортсе тотал = likes-dislikes
+    dislikes = 0 # НЕ ЮЗАЕТСЯ
 # |%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
 
@@ -164,11 +179,21 @@ def GetChannelsFromDB(db_params, table_name):
             all_channels = {chan:id for (id, chan) in channels_data}
             print('Успешно считали из БД и сохранили локально инфу о каналах CHANNELS')
         else:
-            print('КРИТИЧНО: таблица с каналами, вероятно, пустая, без этой информации нельзя продолжать скрипт')
-            sys.exit()
+            if not FRESH_START:
+                print('КРИТИЧНО: таблица с каналами, вероятно, пустая, без этой информации нельзя продолжать скрипт')
+                print('Если вы запустили парсеры с нуля, и хотите набирать собственный маппинг соответствий id->channels, перезапустите скрипт с флагом FRESH_START = True')
+                sys.exit()
+            else:
+                print('Таблица с каналами пустая или не получена, но проставлен флаг FRESH_START = True, поэтому продолжаем')
+                all_channels = {}
     except Exception as e:
-        print('КРИТИЧНО: Не получилось забрать информацию по каналам из БД, останавливаю скрипт')
-        sys.exit()
+        print('Возникли какие-то проблемы с данными по каналам из ДБ...')
+        if not FRESH_START:
+            print('...и поскольку не проставлен режим FRESH_START, продолжать не можем. Выход из скрипта')
+            sys.exit()
+        else:
+            print('...но проставлен флаг FRESH_START = True, поэтому продолжаем')
+            all_channels = {}
 
     return all_channels
 
@@ -197,7 +222,7 @@ def GetLastSavedDate(db_params, table_name) -> int:
         if 'cursor' in locals(): cursor.close()
         if 'conn' in locals(): conn.close()
 
-    return int(raw_data[0][0].timestamp())
+    return int(raw_data[0][0].timestamp()) if raw_data else None # а если там пусто, а ты лезешь по индексу? во-от
 
 
 # ----- добавлям новое значение в табличку каналов -----
@@ -216,7 +241,7 @@ def update_channels_table(db_params, table_name, new_channels):
             VALUES %s
             ON CONFLICT (channel_id)
             DO NOTHING
-            RETURNING channel_id;
+            RETURNING channel_id, channel_name;
         """
         execute_values(cursor, query, new_channels)
         inserted = [row for row in cursor]
@@ -261,7 +286,7 @@ def get_channel_id_by_name(url):
 
     if not channel_id:
         print(f'Найден новый канал спорта: {sports_name}. Записываем его в базу данных!')
-        channel_id = max(CHANNELS.values())+1
+        channel_id = max(CHANNELS.values())+1 if CHANNELS.values() else 1  # иначе упадёт при пустой таблице и самом первом добавлении
         try:
             # обновляем таблицу
             ee = update_channels_table(db_params=DB_PARAMS, table_name=TABLE_NAME_CHANNELS, new_channels=[(channel_id, sports_name),])
@@ -301,7 +326,8 @@ def SavingBriefsArt_DB(fetched_briefs, db_params, table_name):
         print(f"Всего пришло записей: {len(fetched_briefs)}")
         print(f"Вставлено новых записей: {real_inserted}")
     except Exception as e:
-        print(f"Произошла ошибка: {e}")
+        err_text = traceback.format_exc()   # полная трассировка как текст
+        print(f"Произошла ошибка: {e}.\n Подробнее:\n{err_text}")
         if conn:
             conn.rollback()
         return False
@@ -460,8 +486,7 @@ def EndlessFeedDownloading(n_articles=10, last_saved_ts=None) -> list:
         is_connection_ok = True
         # кол-во попыток коннекта
         attempts = 0
-        # for iteration in range(pages_count):
-        # ок, переписал с цикла for - так просто удобнее реализовать разные режимы скрейпинга (посл. N статей, до посл. сохранённого и т.п...)
+        # переписал с цикла for - так просто удобнее реализовать разные режимы скрейпинга (посл. N статей, до посл. сохранённого и т.п...)
         # крч чтоб помнить: одна итерация цикла - ОДНА ПОРЦИЯ подгружаемых статей, это 10 штук
         while True:
             # аххах, из-за того, что объявляю урл вне цикла что происходит? правильно, в каждой итерации мы скачиваем одни и те же первые брифы...
@@ -515,7 +540,7 @@ def EndlessFeedDownloading(n_articles=10, last_saved_ts=None) -> list:
 
                 # если скрипт запускается даже раз в неделю, это условие не должно выполняться, но для цикла while стоп необходим...
                 if iteration > 1000:
-                    print('ВАЖНО: Достигли макс. значения глубины парсинга за один запуск: 1000 брифов.')
+                    print('ВАЖНО: Достигли макс. значения глубины парсинга за один запуск: 1000 порций брифов (1000x10).')
                     break
 
                 ARGS_ALL_ARTICLES['feeding']['last_published'] = data.get('last_published')
@@ -542,9 +567,22 @@ def picking_briefs_data(all_articles):
         # print(f'{"-"*7} Подключение завершено, выбираем необходимые для ДБ данные {"-"*7}')
         try:
             for post in all_articles:
-                # Пример извлечения данных (названия ключей сверьте в Network -> Preview)
+                # простейший фильтр от ии-спама и всяких ставок, кол-во лайков больше заданного (1 на момент парсинга 30.11)
+                # также напомню: мы НЕ берём голоса в базу на этом этапе! в бд их вообще нет, мы забираем голоса только на этапе Анализа... это даёт точную картину в моменте 
+                article_rating = post.get('rating')
+                if article_rating:
+                    article_likes = article_rating.get('plus')
+                    if article_likes is not None:
+                        if int(article_likes) <= ALL_ARTICLES_FILTER.likes:
+                            continue
+                            # print('cutted by filter, continu...')
+                    else:
+                        print(f'ВАЖНО: нашли дикт rating, но его значение plus куда-то пропало... Проверьте бриф:\n{post}')                  
+                else:
+                    print(f'ВАЖНО: Не удалось считать рейтинг брифа, проверьте дикт rating в считанном post. Бриф не будет скипнут, если всё остальное в порядке... \Бриф:\n{post}')
+
                 article_title = post.get('title')
-                article_url = post.get('desktop_url')   # отсюда мы выбираем название спорта, а сам урл не вносим в БД... апд. по совету ИИ всё-таки оставим урл ))
+                article_url = post.get('desktop_url')
                 article_id = post.get('id')
                 article_date = post.get('ptime').get('full')  # у спортса есть 'ptime' - когда впервые статья опубл., и есть 'published' - когда снова статью вывесили на главную
                 blog_id = post.get('blog').get('id')
@@ -566,7 +604,7 @@ def picking_briefs_data(all_articles):
                     (channel_id, article_title, article_url, blog_id, json.dumps(authors_ids), article_date, article_id)
                     )
             # -------------- ФОРМИРУЕМ ДАННЫЕ ДЛЯ ВСТАВКИ В ТАБЛ. БЛОГОВ ---------------
-                # добавляем только если есть, чо
+                # добавляем только если есть чо
                 if blog_id:
                     blogs_data_to_save.append(
                         (blog_slug, blog_id, blog_url, blog_name)
@@ -583,35 +621,6 @@ def picking_briefs_data(all_articles):
 
     return (articles_data_to_save, blogs_data_to_save, authors_data_to_save)
 
-# в дальнейшем убрать в отд. скрипт со всеми БД-функциями
-def update_launches_table(db_params, table_name, script_name, was_it_ok, items_num):
-    '''
-    Обновляем данные по запуску скрипта script_name
-    - was_it_ok - успешно ли всё прошло (в начальной версии всё в одну кучу - и коннект, и траблы с парсингом, не важно)
-    - items_num - сколько брифов\статей парсили
-    '''
-    try:
-        conn = psycopg2.connect(**db_params)
-        cursor = conn.cursor()
-        query = f"""
-            INSERT INTO {table_name} (
-                script_name, is_success, items_num
-            )
-            VALUES %s
-        """
-        execute_values(cursor, query, ((script_name, was_it_ok, items_num),))
-        conn.commit()
-    except Exception as e:
-        print(f"Произошла ошибка: {e}")
-        if conn:
-            conn.rollback()
-        return False
-    finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): conn.close()
-            
-    return True
-    
 
 def main(parse_mode = PARSE_MODE, parse_until = PARSE_UNTIL, articles_to_fetch = ARTICLES_TO_FETCH):
     '''
@@ -638,6 +647,9 @@ def main(parse_mode = PARSE_MODE, parse_until = PARSE_UNTIL, articles_to_fetch =
     # режим работы влияет на то, какую дату будем брать как последнюю сохранённую
     if parse_mode == 'till_last_saved':
         last_saved_ts = GetLastSavedDate(DB_PARAMS, TABLE_NAME_ARTICLES)
+        if not last_saved_ts:
+            print('Не удалось получить дату последнего сохранённого брифа. Переключаем режим в n_last_article')
+            PARSE_MODE = 'N_last_articles'
     elif parse_mode == 'till_certain_date':
         last_saved_ts = int(datetime.strptime(parse_until, "%Y-%m-%d %H:%M").timestamp())
     else:
