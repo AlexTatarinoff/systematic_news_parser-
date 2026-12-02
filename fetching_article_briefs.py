@@ -1,3 +1,9 @@
+# ПЕРВЫМ ДЕЛОМ ПРОПИСАТЬ СИНХРОН ДЛЯ НОВЫХ КАНАЛОВ!!!1
+#  здесь будет попроще - просто вызвать update_channels_table с другими дб_парамс...
+
+# 2.12 10:30 И тут же DONE )) синхронизаиия айди каналов в БД, если у нас их две...
+
+
 # %% [code]
 # 1.12 (проба) константы читаются из конфига
 #      пофиксил старый баг, что никак не хотело верно показывать реально вставленное число айтемов в БД
@@ -111,7 +117,7 @@ TABLE_NAME_LAUNCHES = config.TABLE_NAME_LAUNCHES
 
 # print('Таймшифт', config.BriefsParser.TIMESHIFT)
 TIMESHIFT = config.BriefsParser.TIMESHIFT  # сдвиг стартовой точки парсера, по дефолту 24 часа
-TIMESHIFT = 1
+TIMESHIFT = 12
 ARGS_ALL_ARTICLES = config.get_parser_args(DB_CHOICE, TIMESHIFT)
 QUERY_BASE_URL = config.BriefsParser.QUERY_BASE_URL
 headers = config.BriefsParser.headers
@@ -135,7 +141,7 @@ PARSE_UNTIL = config.BriefsParser.PARSE_UNTIL
 # не забываем, что реальное кол-во забранных статей будет кратно десяти: задали 3 - получили 10, задали 11 - держите 20
 # ARTICLES_TO_FETCH = 40
 ARTICLES_TO_FETCH = config.BriefsParser.ARTICLES_TO_FETCH
-ARTICLES_TO_FETCH = 5
+ARTICLES_TO_FETCH = 50
 
 # простой фильтр для секции "все статьи" ("новые" для спортса). там много мусора, поэтому он имеет смысл
 # class ALL_ARTICLES_FILTER:
@@ -295,7 +301,14 @@ def get_channel_id_by_name(url):
         channel_id = max(CHANNELS.values())+1 if CHANNELS.values() else 1  # иначе упадёт при пустой таблице и самом первом добавлении
         try:
             # обновляем таблицу
-            ee = update_channels_table(db_params=DB_PARAMS, table_name=TABLE_NAME_CHANNELS, new_channels=[(channel_id, sports_name),])
+            upd_res = update_channels_table(db_params=DB_PARAMS, table_name=TABLE_NAME_CHANNELS, new_channels=[(channel_id, sports_name),])
+
+            # костыль для авто-обновления и табл. каналов в ДРУГОЙ БД, чтобы не расходились...
+                # а здесь определим имя бд, в которую НЕ пишем сейчас данные
+            opposite_db_alias = [item for item in config.DB_CHOICES.keys() if DB_CHOICE not in item]
+            DB_PARAMS_OPPOSITE = config.get_db_params(opposite_db_alias[0])
+            upd_res_sync = update_channels_table(DB_PARAMS_OPPOSITE, TABLE_NAME_CHANNELS, new_channels=[(channel_id, sports_name),])
+    
             # обновляем и "локальный глобальный" дикт, ну вот так
             CHANNELS.update({sports_name: channel_id})
             print('Данные по каналам обновлены')
@@ -327,12 +340,11 @@ def SavingBriefsArt_DB(fetched_briefs, db_params, table_name):
         """
         inserted_rows = execute_values(cursor, query, fetched_briefs, fetch=True)
         inserted_ids = [row[0] for row in inserted_rows]
-        print(inserted_ids)
         conn.commit()
         print(f"Всего пришло записей: {len(fetched_briefs)}")
         print(f"Вставлено новых записей: {len(inserted_ids)}")
     except Exception as e:
-        err_text = traceback.format_exc()   # полная трассировка как текст
+        err_text = traceback.format_exc()
         print(f"Произошла ошибка: {e}.\n Подробнее:\n{err_text}")
         if conn:
             conn.rollback()
