@@ -1,9 +1,12 @@
+# %% [code]
+# 1.12 (проба) константы читаются из конфига
+#      пофиксил старый баг, что никак не хотело верно показывать реально вставленное число айтемов в БД
 # 30.11 поправки для "нулевого запуска". простой фильтр для статей == all
 # %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 # Скрипт для забирания кратких данных ("брифов") статей из "Популярного"
 # %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-# - предусмотрены разные режимы запуска
+# - предусмотрены разные режимы запуска, на Кэггл юзаем только Nпоследних
 # - нет :) //Сперва отправляемся в БД и забираем дату посл. записанной статьи
 # - Коннект к спортсу и парсим аккуратно, батчами по 20
 # - Если не получилось спарсить, выходим
@@ -24,122 +27,125 @@ from datetime import datetime, date, timezone, timedelta
 import psycopg2
 from psycopg2.extras import execute_values
 
+# дошли руки до отдельного конфига, подрубаем!
+import config
+
 # выносим функции работы с бд отдельно
 from db_functions import update_launches_table
 
 # вариант с запуском на Kaggle
-from kaggle_secrets import UserSecretsClient
-user_secrets = UserSecretsClient()
-DB_HOST = user_secrets.get_secret("DB_HOST")
-DB_NAME = user_secrets.get_secret("DB_NAME")
-DB_PASSWORD = user_secrets.get_secret("DB_PASSWORD")
-DB_USER = user_secrets.get_secret("DB_USER")
+# from kaggle_secrets import UserSecretsClient
+# user_secrets = UserSecretsClient()
+# DB_HOST = user_secrets.get_secret("DB_HOST")
+# DB_NAME = user_secrets.get_secret("DB_NAME")
+# DB_PASSWORD = user_secrets.get_secret("DB_PASSWORD")
+# DB_USER = user_secrets.get_secret("DB_USER")
 
-TG_CHAT_ID = user_secrets.get_secret("tg_chat_id")
-TG_TOKEN = user_secrets.get_secret("tg_token")
+# TG_CHAT_ID = user_secrets.get_secret("tg_chat_id")
+# TG_TOKEN = user_secrets.get_secret("tg_token")
+
+# вариант с конфигом и секретиками .env, то бишь по-взрослому (но крутим всё по-прежнему в кэгл, да)
+# фактически - выбор БД
+DB_CHOICE = config.CURRENT_DB_ALIAS  # 'popular' или "all"
+DB_PARAMS = config.get_db_params(DB_CHOICE)
+
 
 #|%%%%%%%%%%%%%%%%%%%%%%%%| ПАРАМЕТРЫ БД |%%%%%%%%%%%%%%%%%%%%%%%%|
 
 # вариант с запуском на Kaggle
-DB_PARAMS = {
-    "host": DB_HOST,
-    "database": DB_NAME,
-    "user": DB_USER,
-    "password": DB_PASSWORD,
-    "port": 5432,
-    "sslmode": "require"
-}
-TABLE_NAME_ARTICLES = 'articles_briefs'
-TABLE_NAME_BLOGS = 'blogs'
-TABLE_NAME_AUTHORS = 'authors'
-TABLE_NAME_CHANNELS = 'channels'
-TABLE_LAUNCHES = 'scripts_launches'
+# DB_PARAMS = {
+#     "host": DB_HOST,
+#     "database": DB_NAME,
+#     "user": DB_USER,
+#     "password": DB_PASSWORD,
+#     "port": 5432,
+#     "sslmode": "require"
+# }
+
+# лень бегать по всему скрипту исправлять все вхождения... кэгл ацко неудобен в этом плане
+TABLE_NAME_ARTICLES = config.TABLE_NAME_ARTICLES
+TABLE_NAME_BLOGS = config.TABLE_NAME_BLOGS
+TABLE_NAME_AUTHORS = config.TABLE_NAME_AUTHORS
+TABLE_NAME_CHANNELS = config.TABLE_NAME_CHANNELS
+TABLE_NAME_LAUNCHES = config.TABLE_NAME_LAUNCHES
 #|%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
 
 # |%%%%%%%%%%%%%%%%%%%%%% ПАРАМЕТРЫ ПАРСЕРА %%%%%%%%%%%%%%%%%%%%%%|
-headers = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Accept": "application/json"
-}
+# headers = {
+#     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+#     "Accept": "application/json"
+# }
 
-QUERY_BASE_URL = 'https://www.sports.ru/core/post/list/?args='
+# QUERY_BASE_URL = 'https://www.sports.ru/core/post/list/?args='
 
 # параметры для football / best
-ARGS_FOOTBALL_ARTICLES = {
-    "filter": {
-        "type": "section-name",
-        "name": "football",
-        "sub-name": "",
-        "article_type": "best"
-    },
-    "feeding": {
-        "type": "time",
-        # Для самого первого запроса можно поставить текущее время (в секундах)
-        "last_published":int(time.time())
-    }
-}
+# ARGS_FOOTBALL_ARTICLES = {
+#     "filter": {
+#         "type": "section-name",
+#         "name": "football",
+#         "sub-name": "",
+#         "article_type": "best"
+#     },
+#     "feeding": {
+#         "type": "time",
+#         # Для самого первого запроса можно поставить текущее время (в секундах)
+#         "last_published":int(time.time())
+#     }
+# }
 
 # стартовые параметры GET-запроса для получения статей по всем блогам / best
-ARGS_ALL_ARTICLES = {
-"filter": {
-    "type":"homepage",
-    "article_type":"best"  # best - популярные статьи, all - все статьи
-  },
- "feeding": {
-     "type":"time",
-     "last_published":int((datetime.now() + timedelta(hours=3)).timestamp())        # костыль, чтобы УТЦ+3 вставлять
-   }
-}
+# ARGS_ALL_ARTICLES = {
+# "filter": {
+#     "type":"homepage",
+#     "article_type":"best"  # best - популярные статьи, all - все статьи
+#   },
+#  "feeding": {
+#      "type":"time",
+#      "last_published":int((datetime.now() + timedelta(hours=3)).timestamp())        # костыль, чтобы УТЦ+3 вставлять
+#    }
+# }
 # |%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%|
+
+# вариант с конфигом
+
+# print('Таймшифт', config.BriefsParser.TIMESHIFT)
+TIMESHIFT = config.BriefsParser.TIMESHIFT  # сдвиг стартовой точки парсера, по дефолту 24 часа
+TIMESHIFT = 1
+ARGS_ALL_ARTICLES = config.get_parser_args(DB_CHOICE, TIMESHIFT)
+QUERY_BASE_URL = config.BriefsParser.QUERY_BASE_URL
+headers = config.BriefsParser.headers
 
 
 # |%%%%%%%%%%%%%%%%%% РЕЖИМ ПАРСИНГА ПО УМОЛЧАНИЮ %%%%%%%%%%%%%%%%%%%|
 
 # случай, когда мы запускаем парсер на пустой новёхонькой базе.
-# пока влияет только на то, будут ли соответствия "id - название канала" НОВЫЕ, а не прописанные в моём json'e
-FRESH_START = False
+# пока влияет только на то, будут ли соответствия id - название канала НОВЫЕ, а не прописанные в моём json'e
+# FRESH_START = False
+FRESH_START = config.FRESH_START
 
-PARSE_MODE = 'till_last_saved'
-# PARSE_MODE = 'n_last_articles'
-# PARSE_MODE = 'till_certain_date'
-
+# PARSE_MODE = 'till_last_saved'
+PARSE_MODE = config.BriefsParser.PARSE_MODE
+PARSE_MODE = 'n_last_articles'
 # для режима "парсить до определённой даты" мы юзаем ту же переменную last_saved_ts, в которую кладём таймстемп даты из PARSE_UNTIL
-PARSE_UNTIL = '2026-10-15 00:00'
+# PARSE_UNTIL = '2026-10-15 00:00'
+PARSE_UNTIL = config.BriefsParser.PARSE_UNTIL
 
 # для режима "скачать последние N статей" ('N_last_articles') нужно вручную задать след. константу
 # не забываем, что реальное кол-во забранных статей будет кратно десяти: задали 3 - получили 10, задали 11 - держите 20
-ARTICLES_TO_FETCH = 40
+# ARTICLES_TO_FETCH = 40
+ARTICLES_TO_FETCH = config.BriefsParser.ARTICLES_TO_FETCH
+ARTICLES_TO_FETCH = 5
 
 # простой фильтр для секции "все статьи" ("новые" для спортса). там много мусора, поэтому он имеет смысл
-class ALL_ARTICLES_FILTER:
-    likes = 1  # кол-во лайков должно быть больше этого числа, предельно мягко пока 
-    total = 0  # НЕ ЮЗАЕТСЯ. чтобы не путать, на спортсе тотал = likes-dislikes
-    dislikes = 0 # НЕ ЮЗАЕТСЯ
+# class ALL_ARTICLES_FILTER:
+#     likes = 1  # кол-во лайков должно быть больше этого числа, предельно мягко пока 
+#     total = 0  # НЕ ЮЗАЕТСЯ. чтобы не путать, на спортсе тотал = likes-dislikes
+#     dislikes = 0 # НЕ ЮЗАЕТСЯ
+
+ALL_ARTICLES_FILTER = config.ALL_ARTICLES_FILTER
 # |%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
-
-# # считываем значения id "каналов" (видов спорта) НАЧАЛЬНЫЙ ВАРИАНТ
-# CHANNELS_ID_FILENAME = 'channels_id.json'
-# CHANNELS_ID_FILEPATH= '/content/drive/MyDrive/' + CHANNELS_ID_FILENAME
-
-# try:
-#     with open(CHANNELS_ID_FILEPATH, 'r', encoding='utf-8') as f:
-#         CHANNELS = json.load(f)
-#     print('Id каналов спорта успешно считаны в словарь CHANNELS, всего каналов', len(CHANNELS))
-# except Exception as e:
-#     print('КРИТИЧНО: Не удалось считать файл с данными по id видов спорта, выходим из скрипта', e)
-#     raise SystemExit(1)
-#     # если не считали - у нас есть дефолтное!
-# # А ВОТ ЭТО ПРЯМ ПЛОХО РЕШЕНИЕ. ПРЕДСТАВЬ, ТЫ ЗАКИНУЛ НЕСКОЛЬКО НОВЫХ ВИДОВ ДЕНЬ НАЗАД, ЗАПИСАЛ ИХ К БРИФАМ.
-# # На след. день вдруг файл не считался, мы берём дефолтный с 4 только видами, и дальше виды нам попадаются в рандомном порядке,
-# # и их айди будут уже НЕ ТЕМИ ЖЕ, ЧТО МЫ ЗАПИСАЛИ ВЧЕРА!! ТО БИШЬ ТУТ НАДО, ПО ХОРОШЕМУ, ОСТАНАВЛИВАТЬ ПАРСЕР, если не считали файл
-#     CHANNELS = {
-#         'football': 1,
-#         'hockey': 2,
-#         'basketball': 3,
-#         'figure-skating': 4
-#     }
 
 # =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=- #
 #   -----------  D B   F U N C T I O N S  --------------   #
@@ -317,14 +323,14 @@ def SavingBriefsArt_DB(fetched_briefs, db_params, table_name):
             VALUES %s
             ON CONFLICT (article_id)
             DO NOTHING
-            RETURNING article_id;
+            RETURNING article_id
         """
-        execute_values(cursor, query, fetched_briefs)
-        inserted_ids = [row for row in cursor]
-        real_inserted = len(inserted_ids)
+        inserted_rows = execute_values(cursor, query, fetched_briefs, fetch=True)
+        inserted_ids = [row[0] for row in inserted_rows]
+        print(inserted_ids)
         conn.commit()
         print(f"Всего пришло записей: {len(fetched_briefs)}")
-        print(f"Вставлено новых записей: {real_inserted}")
+        print(f"Вставлено новых записей: {len(inserted_ids)}")
     except Exception as e:
         err_text = traceback.format_exc()   # полная трассировка как текст
         print(f"Произошла ошибка: {e}.\n Подробнее:\n{err_text}")
@@ -358,15 +364,16 @@ def SavingBlogsData_DB(fetched_blog_briefs, db_params, table_name):
             DO NOTHING
             RETURNING blog_id;
         """
-        execute_values(cursor, query, fetched_blog_briefs)
+        inserted_rows = execute_values(cursor, query, fetched_blog_briefs, fetch=True)
         # DONE. ПОФИКСИТЬ! ВЫДАЁТ ДЛИНУ ПОСЛ. БАТЧА
         # real_inserted = cursor.rowcount
-        inserted_ids = [row for row in cursor]
-        real_inserted = len(inserted_ids)
-
+        # НИЖЕ - ЭТО ТОЖЕ ХРЕНЬ, NE DONE. ПОКАЗЫВАЕТ ПОСЛ. БАТЧ
+        # гуглоИИ советует fetch=True НЕ ПОМОГЛО
+        #  LOL всё вышло тупее - надо забирать результ ИЗ ЭКЗЕКЬЮТ (при фетч=тру), а не из курсора... не прошло и месяца, разобрались! :D
+        inserted_ids = [row[0] for row in inserted_rows]
         conn.commit()
         print(f"Всего пришло записей: {len(fetched_blog_briefs)}")
-        print(f"Вставлено новых записей: {real_inserted}")
+        print(f"Вставлено новых записей: {len(inserted_ids)}")
     except Exception as e:
         print(f"Произошла ошибка: {e}")
         if conn:
@@ -399,12 +406,11 @@ def SavingAuthorsData_DB(fetched_authors, db_params, table_name):
             DO NOTHING
             RETURNING authors_id;
         """
-        execute_values(cursor, query, fetched_authors)
-        inserted_ids = [row for row in cursor]
-        real_inserted = len(inserted_ids)
+        inserted_rows = execute_values(cursor, query, fetched_authors, fetch=True)
+        inserted_ids = [row[0] for row in inserted_rows]
         conn.commit()
         print(f"Всего пришло записей по авторам: {len(fetched_authors)}")
-        print(f"Вставлено новых записей: {real_inserted}")
+        print(f"Вставлено новых записей: {len(inserted_ids)}")
     except Exception as e:
         print(f"Произошла ошибка!")
         err_text = traceback.format_exc()   # полная трассировка как текст
@@ -622,7 +628,10 @@ def picking_briefs_data(all_articles):
     return (articles_data_to_save, blogs_data_to_save, authors_data_to_save)
 
 
-def main(parse_mode = PARSE_MODE, parse_until = PARSE_UNTIL, articles_to_fetch = ARTICLES_TO_FETCH):
+def main(
+    parse_mode = PARSE_MODE, parse_until = PARSE_UNTIL,
+    articles_to_fetch = ARTICLES_TO_FETCH, db_choice = DB_CHOICE
+):
     '''
     Режимы работы скрипта: 'till_last_saved', 'n_last_articles', 'till_certain_date'
     ---
@@ -643,7 +652,13 @@ def main(parse_mode = PARSE_MODE, parse_until = PARSE_UNTIL, articles_to_fetch =
     PARSE_MODE = parse_mode
     PARSE_UNTIL = parse_until
     ARTICLES_TO_FETCH = articles_to_fetch
-    
+
+    # дублировал из старта в main, чтобы удобнее рулить запуском "извне" - здесь могут ПЕРЕОПРЕДЕЛЯТЬ бд для работы
+    global DB_CHOICE, DB_PARAMS, TIMESHIFT, ARGS_ALL_ARTICLES
+    DB_CHOICE = db_choice  # вот оно - возможность запустить парс в ДРУГУЮ БД (на тек. момент другая - это все статьи)
+    DB_PARAMS = config.get_db_params(DB_CHOICE)
+    ARGS_ALL_ARTICLES = config.get_parser_args(db_choice, TIMESHIFT)
+
     # режим работы влияет на то, какую дату будем брать как последнюю сохранённую
     if parse_mode == 'till_last_saved':
         last_saved_ts = GetLastSavedDate(DB_PARAMS, TABLE_NAME_ARTICLES)
@@ -666,7 +681,7 @@ def main(parse_mode = PARSE_MODE, parse_until = PARSE_UNTIL, articles_to_fetch =
     if len(arts) == 0:
         print('ВАЖНО: Cтатьи получить не удалось, выходим.')
         update_launches_table(
-            DB_PARAMS, TABLE_LAUNCHES, 'fetching_article_briefs', 
+            DB_PARAMS, TABLE_NAME_LAUNCHES, 'fetching_article_briefs', 
             connect_success, articles_to_fetch
         )    
         return arts, connect_success
@@ -679,11 +694,11 @@ def main(parse_mode = PARSE_MODE, parse_until = PARSE_UNTIL, articles_to_fetch =
         # authors_data_to_save, БД спокойно кушает множества при вставке, можно не отправлять списком
         SavingAuthorsData_DB(data_to_save[2], DB_PARAMS, TABLE_NAME_AUTHORS)
         update_launches_table(
-            DB_PARAMS, TABLE_LAUNCHES, 'fetching_article_briefs', 
+            DB_PARAMS, TABLE_NAME_LAUNCHES, 'fetching_article_briefs', 
             connect_success, articles_to_fetch
         )  
     return data_to_save, connect_success
 
 
 if __name__ == '__main__':
-    main()
+    main(db_choice='all')
