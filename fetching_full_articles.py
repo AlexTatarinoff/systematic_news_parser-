@@ -1,4 +1,6 @@
-# %% [code]
+# 2.12 синхронизаиия тэгов в БД, если у нас их две...
+
+# %% [code] {"jupyter":{"outputs_hidden":false}}
 # Скрипт для собирания полных данных из статей блогов (полный текст, тэги)
 
 import time
@@ -11,6 +13,8 @@ import re
 import pandas as pd
 import numpy as np
 import psycopg2
+
+import config
 
 from bs4 import BeautifulSoup
 from datetime import datetime, date, timezone
@@ -27,6 +31,7 @@ from kaggle_secrets import UserSecretsClient
 user_secrets = UserSecretsClient()
 DB_HOST = user_secrets.get_secret("DB_HOST")
 DB_NAME = user_secrets.get_secret("DB_NAME")
+DB_NAME_ALL_ARTS = user_secrets.get_secret("DB_NAME_ALL_ARTS")
 DB_PASSWORD = user_secrets.get_secret("DB_PASSWORD")
 DB_USER = user_secrets.get_secret("DB_USER")
 
@@ -34,14 +39,31 @@ DB_USER = user_secrets.get_secret("DB_USER")
 # |%%%%%%%%%%%%%%%%%%%%%%%%%%| ПАРАМЕТРЫ БД |%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
 # вариант с запуском на Kaggle
-DB_PARAMS = {
-    "host": DB_HOST,
-    "database": DB_NAME,
-    "user": DB_USER,
-    "password": DB_PASSWORD,
-    "port": 5432,
-    "sslmode": "require"
-}
+# DB_PARAMS = {
+#     "host": DB_HOST,
+#     "database": DB_NAME,
+#     "user": DB_USER,
+#     "password": DB_PASSWORD,
+#     "port": 5432,
+#     "sslmode": "require"
+# }
+
+# # DB_PARAMS_ALL_ARTS
+# DB_PARAMS = {
+#     "host": DB_HOST,
+#     "database": DB_NAME_ALL_ARTS,
+#     "user": DB_USER,
+#     "password": DB_PASSWORD,
+#     "port": 5432,
+#     "sslmode": "require"
+# }
+
+# забираем параметры дефолтный БД
+DB_CHOICE = config.CURRENT_DB_ALIAS  # 'popular' (дефолт)
+# DB_CHOICE = 'all'
+DB_PARAMS = config.get_db_params(DB_CHOICE)
+
+
 TABLE_NAME_ARTICLES = 'articles_briefs'
 TABLE_NAME_BLOGS = 'blogs'
 TABLE_NAME_FULL_ARTICLES = 'articles_content'
@@ -63,7 +85,7 @@ headers = {
     'Referer': 'https://www.sports.ru/'
 }
 
-ARTICLES_TO_FETCH = 30
+ARTICLES_TO_FETCH = 3
 
 # сколько раз проверяем недоступные ссылки, прежде чем их вычеркнуть, т.е. задать поле inaccessible=TRUE в таблице брифов)
 #  ВАЖНО: проверки не в рамках одной сессии ПАРСЕРА (НЕ кол-во retry), а в каждом запуске СКРИПТА (раз в день)
@@ -76,6 +98,28 @@ FAILED_LINKS_TRIES = 3
 #   ------------  D B   F U N C T I O N S  --------------   #
 # =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-= #
 
+
+# костыльная функция, чтобы апдейтить одновременно 2 БД
+def tags_sync(new_tags, new_tags_query):
+
+    # а здесь определим имя бд, в которую НЕ пишем сейчас данные
+    opposite_db_alias = [item for item in config.DB_CHOICES.keys() if DB_CHOICE not in item]
+    DB_PARAMS_OPPOSITE = config.get_db_params(opposite_db_alias[0])
+    
+    try:
+        conn = psycopg2.connect(**DB_PARAMS_OPPOSITE)
+        cursor = conn.cursor()
+        execute_values(cursor, new_tags_query, new_tags)
+        inserted_tids = [row for row in cursor]
+        conn.commit()
+    # если здесь упали - самое вероятное, что второй БД нет (некот. возм. отсутствия связи таки сохраняется...)    
+    except Exception as e:
+        traceback.print_exc()
+        # pass 
+    finally:
+        if 'cursor' in locals(): cursor.close()
+        if 'conn' in locals(): conn.close()           
+    return inserted_tids
 
 
 # ----- Вытащил проверку тэгов на новизну и добавление их в отд. функцию, больно здоровая выходит -----
@@ -170,6 +214,8 @@ def AddingNewTags(tags_json, db_params):
             inserted_tids = [row for row in cursor]
 
             conn.commit()
+            # костыльная функция, чтобы апдейтить одновременно 2 БД, если вторая есть (чтобы id тэгов не расходились)
+            tags_sync(expanded_new_tags, add_new_tags_query)
             print('...новые тэги внесены в БД, айдишники им назначены!')
         else:
             return
@@ -182,7 +228,7 @@ def AddingNewTags(tags_json, db_params):
         if 'conn' in locals(): conn.close()
 
     return inserted_tids
-
+    
 
 # ----- запись данных из "полных" статей в БД -----
 
@@ -227,14 +273,17 @@ def SavingFullArticles_DB(fetched_articles, db_params, table_name):
                     FROM data_source AS ds
                     CROSS JOIN LATERAL jsonb_array_elements(ds.raw_json) AS j
                 )
+                INSERT INTO article_tags_mapping (article_id, tag_id)
                 SELECT DISTINCT
                     eth.article_id,
                     t.tag_id
                 FROM expanded_tags AS eth
-                JOIN tags AS t ON t.tag_url = eth.url;
+                JOIN tags AS t ON t.tag_url = eth.url
+                ON CONFLICT (article_id, tag_id) DO NOTHING
+                RETURNING article_id, tag_id;
                 '''
-            execute_values(cursor, tag_article_linking_query, fetched_articles)                
-            tags_results = [row for row in cursor]
+            tags_ids = execute_values(cursor, tag_article_linking_query, fetched_articles, fetch=True)                
+            tags_results = [row[0] for row in tags_ids]
             print(f'...вставлено {len(tags_results)} соответствий |id_статьи-id_тэга| в таблицу связей.')
             
         else:
@@ -252,13 +301,10 @@ def SavingFullArticles_DB(fetched_articles, db_params, table_name):
             DO NOTHING
             RETURNING article_id; -- База вернет ID только тех строк, которые РЕАЛЬНО вставились;
         """
-        execute_values(cursor, query, fetched_articles)
-        # Вычерпываем ID из курсора прямо во время/после выполнения execute_values.
-        # Так как база возвращает кортежи вида (3550494,), берем [0] элемент.
-        inserted_ids = [row for row in cursor]
-        real_inserted = len(inserted_ids)
+        inserted_rows = execute_values(cursor, query, fetched_articles, fetch=True)
+        inserted_ids = [row for row in inserted_rows]
 
-        print(f"Всего пришло записей: {len(fetched_articles)}. Вставлено новых записей: {real_inserted}")
+        print(f"Всего пришло записей: {len(fetched_articles)}. Вставлено новых записей: {len(inserted_ids)}")
 
 # -- вставили! ТЕПЕРЬ НУЖНО ОТМЕТИТЬ В ТАБЛИЦЕ БРИФОВ ЭТИ ID КАК СОХРАНЁННЫЕ! ----
 # апд. сперва изменял флаг has_full_text только у inserted_ids. МИНУС в том, что если уже оказалась статья в сохранённых, то флаг её не будет меняться,
@@ -401,14 +447,14 @@ def parse_fullarticle_page(bs_tree, art_url):
     full_article = bs_tree.find('div', class_="post-body")
 
     if not full_article:
-        print(f'КРИТИЧНО: полной статьи не обнаружно на странице {art_url}, выходим')
+        print(f'ПРОВЕРИТЬ: возможно, критично. Полной статьи не обнаружено на странице {art_url}, пропускаем её')
         return None
 
     # разбираем весь текст по параграфам (.get_text() не юзаем, в новостях попадались карточки матчей)
     full_text_html = full_article.find_all('p', class_='sb-paragraph sb-paragraph--regular')
     
     if not full_text_html:
-        print(f'КРИТИЧНО: параграфов полной статьи не обнаружно на странице {art_url}, выходим')
+        print(f'ПРОВЕРИТЬ: возможно, критично. Параграфов полной статьи не обнаружено на странице {art_url}, пропускаем её')
         return None
     
     full_text = ''
@@ -530,14 +576,13 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
         # весь enumerate нужен только чтобы не сидеть паузу после самого посл. батча (и не вводить доп проверки и переменные, чтобы это побороть, как в прошлом скрипте я делал)
         if b_count > 0:         # блок врубается со второго батча
             # между батчами отдыхаем дольше
-            delay = random.uniform(15, 30)
+            delay = random.uniform(10, 20)
             time.sleep(delay)
 
         for url in batched_ids:
             try:
                 response = session.get(url[1], timeout=7)
                 if response.status_code == 200:
-                    # print(f"[НАЙДЕНО] Страница: {url[1]}")
                     pages_downloaded += 1
                 else:
                     print(f"БЫВАЕТ: Не смогли зайти на страницу: {url[1]}, статус: {response.status_code}")
@@ -567,7 +612,7 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
                 continue
 
             # рандомная пауза между урлами в батче
-            delay = random.uniform(6, 10)
+            delay = random.uniform(5, 8)
             time.sleep(delay)
 
         # небольшой лог после батча, чтобы было видно, что работаем...
@@ -627,9 +672,21 @@ def main(articles_to_fetch=1):
 
 
 if __name__ == '__main__':
-    main()
+    main(200)
 
 '''
+FIXED: 2.12 МДЕ. НАТОЛКНУЛСЯ ЕЩЁ НА ЗАГВОЗДКУ. ТЭГИ! АЙДИ ТЭГАМ МЫ НАЗНАЧАЕМ САМИ... И ИХ НАДО ПОДТЯНУТЬ тоже в НОВУЮ БД...,
+иначе айди будут не совпадать... Хорошо хоть толком эти айди в коде и в бд почти не юзаются, много править не нужно... (кст ЛОЛ это ещё один КОСЯК, я по-прежнему записываю поле Тэгс как джсон, а потом его разбираю, вместо того, чтобы писать туда айдишники тэгов (как с авторами!) лол)
+ПОКА: ОЧИСТИТЬ ТАБЛУ С ТЭГАМИ В НОВОЙ БД, ДОБАВИТЬ Ф-ИЮ В ТАБЛИЧКО-СТРОЕНИЕ...
+
+есть статьи просто из одной картинки: https://www.sports.ru/football/blogs/3567326.html
+парсер на них ругается, но продолжает "КРИТИЧНО: параграфов полной статьи не обнаружно на странице https://www.sports.ru/football/blogs/3567326.html, выходим"
+Выходить тут, конечно, НЕ НУЖНО. поправлю текст
+
+30.11 1. НАЧАТЬ ЗАПОЛНЯТЬ КОНФИГ, РАЗОБРАТЬСЯ, КАКИЕ КОНСТАНТЫ ГДЕ ХРАНИТЬ И КАК ЗАБИРАТЬ
+    2. В ФЕТЧЕ БРИФОВ: ВВЕСТИ КОНСТАНТУ ЗАДЕРЖКИ В 1 ДЕНЬ ПРИ ПАРСИНГЕ ВСЕХ СТАТЕЙ. ТАКЖЕ СДЕЛАТЬ КОНСТАНТУ РЕЖИМА - ВСЕ СТАТЬИ ИЛИ ПОПУЛЯРНЫЕ! В ЗАВИСИМОСТИ ОТ ЭТОГО ПЕРЕКЛЮЧАТЬ ФИЛЬТР В БРИФАХ...
+    3. РАЗОБРАТЬСЯ, ПОЧЕМУ ПУСТО В АРТИКЛ-ТЭГЗ-МАППИНГ! ВИДИМО, ДЕЛАЛ 1 РАЗ КАКИМ-ТО СКРИПТОМ...
+    
 22.11 УЖЕ НЕСКОЛЬКО РАЗ НЕТ КОННЕКТА К ОДНОЙ НОВОСТИ, ВИДИМО УДОЛИЛИ
 
 Надо сделать штуку, чтобы не лезть в такое постоянно.
