@@ -1,4 +1,3 @@
-
 #             <><><><><><><><><><><><><><><><><><><><><><><><><><>
 #                    -=   К О Н Ф И Г У Р А Ц И Я  1.12   =-         
 #             <><><><><><><><><><><><><><><><><><><><><><><><><><>
@@ -30,7 +29,7 @@ class Db:
     USER = os.getenv("DB_USER")
     PASSWORD = os.getenv("DB_PASSWORD")
     SSLMODE = "require"
-    NAME = os.getenv("DB_NAME")                 # БД для популярных статей
+    NAME = os.getenv("DB_NAME")                 # БД для популярных статей, "основная"
     NAME_ALL_ARTS = os.getenv("DB_NAME_ALL_ARTS")  # БД для всех статей
     
 
@@ -88,7 +87,8 @@ TABLE_NAME_LAUNCHES = 'scripts_launches'
 # путь к предопределённым айди каналов (если не FRESH_START,
 #   будем считывать отсюда и заливать в новую БД)
 START_CHANNELS_PATH = '/content/drive/MyDrive/channels.json'
-# START_CHANNELS_PATH = 'channels.json'
+# аналогично, путь к инфе по тэгам
+START_TAGS_PATH = '/content/drive/MyDrive/tags.json'
 
 
 # %%%%%%%%%%%%%%%%%%%%%%  1. ДЛЯ ПАРСЕРА БРИФОВ  %%%%%%%%%%%%%%%%%%%%%%
@@ -139,9 +139,10 @@ def get_parser_args(db_alias=CURRENT_DB_ALIAS, timeshift=BriefsParser.TIMESHIFT)
         atype = 'all'
         timeshift = timeshift
     else:
-        print(f'Неизвестный тип статей для парсинга {db_alias}, возможны варианты {list(DB_CHOICES)}')
-        return None
-# стартовые параметры GET-запроса для получения статей по всем блогам / best
+        raise ValueError(f"Неизвестный тип статей для парсинга' {db_alias}'. Возможны варианты: {list(DB_CHOICES)}")
+    # стартовые параметры GET-запроса для получения статей по всем блогам / best
+    # у спортса тут УТЦ+0, костылим УТЦ+3
+    last_published = int((datetime.now(MSK) - timedelta(hours=timeshift)).timestamp())
     # ARGS_ALL_ARTICLES
     args = {
     "filter": {
@@ -150,7 +151,7 @@ def get_parser_args(db_alias=CURRENT_DB_ALIAS, timeshift=BriefsParser.TIMESHIFT)
       },
      "feeding": {
          "type":"time",
-         "last_published":int((datetime.now(MSK) - timedelta(hours=timeshift)).timestamp()) # у спортса тут УТЦ+0, костылим УТЦ+3
+         "last_published":last_published
        }
     }
     
