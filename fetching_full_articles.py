@@ -1,4 +1,10 @@
+# %% [code] {"jupyter":{"outputs_hidden":false},"execution":{"iopub.status.busy":"2026-12-03T04:35:46.347494Z","iopub.execute_input":"2026-12-03T04:35:46.347852Z","iopub.status.idle":"2026-12-03T04:35:46.353934Z","shell.execute_reply.started":"2026-12-03T04:35:46.347829Z","shell.execute_reply":"2026-12-03T04:35:46.352399Z"}}
+# 3.12 7:30 сохраняем джсон в датасет на кэггл, если беда с БД
+# 3.12 читаем из конфига
+# 2.12 23:45 возможность выбора бд при запуске скрипта извне
+# 2.12 синхронизаиия тэгов в БД, если у нас их две...
 
+# %% [code] {"jupyter":{"outputs_hidden":false},"execution":{"iopub.status.busy":"2026-12-03T04:35:46.907665Z","iopub.execute_input":"2026-12-03T04:35:46.908018Z","iopub.status.idle":"2026-12-03T04:36:23.299873Z","shell.execute_reply.started":"2026-12-03T04:35:46.907993Z","shell.execute_reply":"2026-12-03T04:36:23.298600Z"}}
 # Скрипт для собирания полных данных из статей блогов (полный текст, тэги)
 
 import time
@@ -7,17 +13,21 @@ import random
 import requests
 import json
 import re
+import os
 import sys
+import shutil
 
 import pandas as pd
 import numpy as np
 import psycopg2
+import traceback
 
 import config
 
 from bs4 import BeautifulSoup
 from datetime import datetime, date, timezone
 from psycopg2.extras import execute_values
+from kaggle_secrets import UserSecretsClient
 
 from db_functions import (
     update_launches_table,
@@ -25,51 +35,28 @@ from db_functions import (
     
 )
 
-# вариант с запуском на Kaggle
-from kaggle_secrets import UserSecretsClient
-user_secrets = UserSecretsClient()
-DB_HOST = user_secrets.get_secret("DB_HOST")
-DB_NAME = user_secrets.get_secret("DB_NAME")
-DB_NAME_ALL_ARTS = user_secrets.get_secret("DB_NAME_ALL_ARTS")
-DB_PASSWORD = user_secrets.get_secret("DB_PASSWORD")
-DB_USER = user_secrets.get_secret("DB_USER")
-
-
 # |%%%%%%%%%%%%%%%%%%%%%%%%%%| ПАРАМЕТРЫ БД |%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
 # забираем параметры дефолтной БД (также будет возможность переопределить их из main)
 DB_CHOICE = config.CURRENT_DB_ALIAS  # 'popular' (дефолт)
-# DB_CHOICE = 'all'
 DB_PARAMS = config.get_db_params(DB_CHOICE)
-# print(DB_PARAMS)
-# sys.exit()
 
-TABLE_NAME_ARTICLES = 'articles_briefs'
-TABLE_NAME_BLOGS = 'blogs'
-TABLE_NAME_FULL_ARTICLES = 'articles_content'
-TABLE_NAME_TAGS = 'tags'
-TABLE_NAME_FAILED_LINKS = 'failed_links'
-TABLE_LAUNCHES = 'scripts_launches'
+TABLE_NAME_ARTICLES = config.TABLE_NAME_ARTICLES
+TABLE_NAME_BLOGS = config.TABLE_NAME_BLOGS
+TABLE_NAME_FULL_ARTICLES = config.TABLE_NAME_FULL_ARTICLES
+TABLE_NAME_TAGS = config.TABLE_NAME_TAGS
+TABLE_NAME_FAILED_LINKS = config.TABLE_NAME_FAILED_LINKS
+TABLE_NAME_LAUNCHES = config.TABLE_NAME_LAUNCHES
 
 # |%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
 
 # |%%%%%%%%%%%%%%%%%%%%%%%%%% ПАРАМЕТРЫ ПАРСЕРА %%%%%%%%%%%%%%%%%%%%%%%%%%|
 
-headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-    'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
-    'Accept-Encoding': 'gzip, deflate, br',
-    'Connection': 'keep-alive',
-    'Referer': 'https://www.sports.ru/'
-}
-
-ARTICLES_TO_FETCH = 3
-
-# сколько раз проверяем недоступные ссылки, прежде чем их вычеркнуть, т.е. задать поле inaccessible=TRUE в таблице брифов)
-#  ВАЖНО: проверки не в рамках одной сессии ПАРСЕРА (НЕ кол-во retry), а в каждом запуске СКРИПТА (раз в день)
-FAILED_LINKS_TRIES = 3
+headers = config.FullArtParser.headers
+ARTICLES_TO_FETCH = config.FullArtParser.ARTICLES_TO_FETCH
+FAILED_LINKS_TRIES = config.FullArtParser.FAILED_LINKS_TRIES
+SAVING_RESULTS_PATH = config.SAVING_RESULTS_PATH
 
 # |%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
@@ -77,6 +64,52 @@ FAILED_LINKS_TRIES = 3
 # =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-= #
 #   ------------  D B   F U N C T I O N S  --------------   #
 # =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-= #
+
+# эта штука пригодится и в других скриптах-парсерах...
+def saving_to_kaggle(fname, dataset_id):
+    '''
+    Пока парсер крутится на Кэггл, нужны особые меры, 
+    чтобы сохраняемый в случае проблем json не исчезал...
+    ...записываем его в псевдодатасет! (не заморачивался особ, главн. механику взял у иишки)
+    '''
+    
+    upload_dir = "/kaggle/working/to_upload"
+    print(f'\nЗаписываем (добавляем) файл {fname} в датасет на Kaggle')
+    
+    try:
+        # Авторизация через Kaggle Secrets
+        user_secrets = UserSecretsClient()
+        os.environ['KAGGLE_USERNAME'] = user_secrets.get_secret("KAGGLE_USERNAME")
+        os.environ['KAGGLE_KEY'] = user_secrets.get_secret("KAGGLE_KEY")
+        
+        # Очищаем временную папку, если она осталась с прошлого запуска
+        if os.path.exists(upload_dir):
+            shutil.rmtree(upload_dir)
+        os.makedirs(upload_dir, exist_ok=True)
+        
+        # Скачиваем все существующие файлы из датасета в upload_dir
+        !kaggle datasets download -d {dataset_id} -p {upload_dir} --unzip
+        
+        # Копируем туда же  новый файл (если имена совпадут — он обновится)
+        shutil.copy(f"/kaggle/working/{fname}", f"{upload_dir}/{fname}")
+        
+        # Создаем файл метаданных
+        metadata = {
+            "title": "Saved_from_parser",
+            "id": dataset_id,
+            "licenses": [{"name": "CC0-1.0"}],
+        }
+        with open(f"{upload_dir}/dataset-metadata.json", "w") as f:
+            json.dump(metadata, f)
+        
+        # Загружаем все файлы обратно как новую версию
+        !kaggle datasets version -p {upload_dir} -m "Added {fname}" --dir-mode zip
+        print('\nУспешно добавили файл в датасет на Kaggle!')
+        
+    except Exception as e:
+        print(f'Возникли проблемы при сохранении файла {fname} на Кэггл. Ошибка: {e}')
+        err_text = traceback.format_exc() # трассировка до ошибки
+        print(f"Подробнее:\n{err_text}")
 
 
 # костыльная функция, чтобы апдейтить одновременно 2 БД
@@ -95,7 +128,6 @@ def tags_sync(new_tags, new_tags_query):
     # если здесь упали - самое вероятное, что второй БД нет (некот. возм. отсутствия связи таки сохраняется...)    
     except Exception as e:
         traceback.print_exc()
-        # pass 
     finally:
         if 'cursor' in locals(): cursor.close()
         if 'conn' in locals(): conn.close()           
@@ -292,7 +324,6 @@ def SavingFullArticles_DB(fetched_articles, db_params, table_name):
         all_incoming_ids = [(post[0],) for post in fetched_articles]
 
         if all_incoming_ids:
-            # print(type(inserted_ids[0]))
             print('Изменяем флаг обработки в таблице брифов статей...')
             query = f'''
             UPDATE articles_briefs AS b
@@ -306,7 +337,6 @@ def SavingFullArticles_DB(fetched_articles, db_params, table_name):
 
         # проводим и вставку, и обновление флагов
         conn.commit()
-        # print('★ Все операции с БД выполнены успешно!')
 
     # любые проблемы с записью в БД приведут сюда. поэтому здесь нужно выдавать какой-то возвращаемый флаг о проблемах - просто пустой список не пойдёт, ведь он значит также, что просто не было новых статей...
     # ... а, придумал! можно спрашивать, какой тип того, что нам вернулось: если список, то всё Ок, если boolean - надо включить запасной план, ведь с бд не получилось...
@@ -379,7 +409,7 @@ def updating_failed_links(dlinks, db_params, table_name):
 def SavingFullArticles_JSON(fetched_articles, filename='full_articles_data'):
 
     # обеспечиваем уникальное имя файла - даты-времени хватит )
-    unique_suffix = datetime.now().strftime("%Y%m%d_%H%M%S")
+    unique_suffix = datetime.now(config.MSK).strftime("%Y%m%d_%H%M%S")  
     fname = filename + '_' + unique_suffix + '.json'
 
     try:
@@ -389,6 +419,8 @@ def SavingFullArticles_JSON(fetched_articles, filename='full_articles_data'):
     except Exception as e:
         print('КРИТИЧНО: Локально тоже не получилось сохранить спарсенные данные :(. Ошибка:', e)
         FailedToSave((fetched_articles[0][0], fetched_articles[-1][0]), 'Встряли после парсинга полных текстов статей из блогов')
+    # для Кэггла просто сохранить в вых. папку недостаточно...
+    saving_to_kaggle(fname, SAVING_RESULTS_PATH)        
 
 def FailedToSave(first_last, msg='we have failed to save data...'):
     '''
@@ -617,7 +649,6 @@ def main(articles_to_fetch=ARTICLES_TO_FETCH, db_choice=DB_CHOICE):
     print('База данных, псевдоним:', DB_CHOICE)
     DB_PARAMS = config.get_db_params(DB_CHOICE)
 
-    
     # забираем последние N необработанных брифов
     articles_to_parse = get_last_n_urls(DB_PARAMS, TABLE_NAME_ARTICLES, articles_to_fetch)
     if len(articles_to_parse) < 1:
@@ -652,7 +683,7 @@ def main(articles_to_fetch=ARTICLES_TO_FETCH, db_choice=DB_CHOICE):
             is_parse_or_db_ok = False
 
     update_launches_table(
-        DB_PARAMS, TABLE_LAUNCHES, 'fetching_full_articles', 
+        DB_PARAMS, TABLE_NAME_LAUNCHES, 'fetching_full_articles', 
         is_parse_or_db_ok, articles_to_fetch
     )
 
@@ -660,7 +691,7 @@ def main(articles_to_fetch=ARTICLES_TO_FETCH, db_choice=DB_CHOICE):
 
 
 if __name__ == '__main__':
-    saved_data, dead_links, is_success = main(200, db_choice='all')
+    svd_data, dd_links, success = main(articles_to_fetch=20, db_choice='all')
 
 '''
 FIXED: 2.12 МДЕ. НАТОЛКНУЛСЯ ЕЩЁ НА ЗАГВОЗДКУ. ТЭГИ! АЙДИ ТЭГАМ МЫ НАЗНАЧАЕМ САМИ... И ИХ НАДО ПОДТЯНУТЬ тоже в НОВУЮ БД...,
@@ -694,3 +725,10 @@ FIXED: 2.12 МДЕ. НАТОЛКНУЛСЯ ЕЩЁ НА ЗАГВОЗДКУ. ТЭ�
 ☑ Успешно получено записей: 0
 Обрабатывать нечего! Отдыхаем.
 '''
+
+# %% [code] {"execution":{"iopub.status.busy":"2026-12-03T04:36:46.341502Z","iopub.execute_input":"2026-12-03T04:36:46.342518Z","iopub.status.idle":"2026-12-03T04:36:46.348143Z","shell.execute_reply.started":"2026-12-03T04:36:46.342481Z","shell.execute_reply":"2026-12-03T04:36:46.347164Z"}}
+svd_data
+# dd_links
+# success
+
+# %% [code]
