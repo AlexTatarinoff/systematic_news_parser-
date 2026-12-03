@@ -1,3 +1,5 @@
+# 3.12 парсер фулстатей +
+
 #             <><><><><><><><><><><><><><><><><><><><><><><><><><>
 #                    -=   К О Н Ф И Г У Р А Ц И Я  1.12   =-         
 #             <><><><><><><><><><><><><><><><><><><><><><><><><><>
@@ -83,7 +85,6 @@ TABLE_NAME_CHANNELS = 'channels'
 TABLE_NAME_FAILED_LINKS = 'failed_links'
 TABLE_NAME_LAUNCHES = 'scripts_launches'
 
-
 # путь к предопределённым айди каналов (если не FRESH_START,
 #   будем считывать отсюда и заливать в новую БД)
 START_CHANNELS_PATH = '/content/drive/MyDrive/channels.json'
@@ -92,6 +93,10 @@ START_TAGS_PATH = '/content/drive/MyDrive/tags.json'
 
 
 # %%%%%%%%%%%%%%%%%%%%%%  1. ДЛЯ ПАРСЕРА БРИФОВ  %%%%%%%%%%%%%%%%%%%%%%
+
+# путь для записи json'ов для случая, если не удалось сохранить в БД
+#    в случае Кэгл тут имя_юзера/датасет, который будем исп. как "папку" для сохранения
+SAVING_RESULTS_PATH = 'alextatarinoff/parser-saved'
 
 # ---------- ПАРАМЕТРЫ ПАРСЕРА ----------
 
@@ -159,32 +164,29 @@ def get_parser_args(db_alias=CURRENT_DB_ALIAS, timeshift=BriefsParser.TIMESHIFT)
 
 # простой фильтр для секции "все статьи" ("новые" для спортса). там много мусора, поэтому он имеет смысл
 class ALL_ARTICLES_FILTER:
-    likes = 1  # кол-во лайков должно быть больше этого числа, предельно мягко пока 
+    #весь октябрь собрали с likes=1, c 3.12 поднял до Likes=2
+    likes = 2  # кол-во лайков должно быть больше этого числа, предельно мягко пока 
     total = 0  # НЕ ЮЗАЕТСЯ. чтобы не путать, на спортсе тотал = likes-dislikes
     dislikes = 0 # НЕ ЮЗАЕТСЯ
-
 
 
 # %%%%%%%%%%%%%%%%%%%%%%  2. ДЛЯ ПАРСЕРА ПОЛНОЙ ИНФЫ ПО СТАТЬЯМ  %%%%%%%%%%%%%%%%%%%%%%
 
 # ---------- ПАРАМЕТРЫ ПАРСЕРА ----------
 
-headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-    'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
-    'Accept-Encoding': 'gzip, deflate, br',
-    'Connection': 'keep-alive',
-    'Referer': 'https://www.sports.ru/'
-}
-
-ARTICLES_TO_FETCH = 3
-
-# сколько раз проверяем недоступные ссылки, прежде чем их вычеркнуть, т.е. задать поле inaccessible=TRUE в таблице брифов)
-#  ВАЖНО: проверки не в рамках одной сессии ПАРСЕРА (НЕ кол-во retry), а в каждом запуске СКРИПТА (раз в день)
-FAILED_LINKS_TRIES = 3
-
-
+class FullArtParser:
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Connection': 'keep-alive',
+        'Referer': 'https://www.sports.ru/'
+    }  
+    ARTICLES_TO_FETCH = 40
+    # сколько раз проверяем недоступные ссылки, прежде чем их вычеркнуть, т.е. задать поле inaccessible=TRUE в таблице брифов)
+    #  ВАЖНО: проверки не в рамках одной сессии ПАРСЕРА (НЕ кол-во retry), а в каждом запуске СКРИПТА (раз в день)
+    FAILED_LINKS_TRIES = 3
 
 # %%%%%%%%%%%%%%%%%%%%%%  3. ДЛЯ АНАЛИЗАТОРА  %%%%%%%%%%%%%%%%%%%%%%
 
