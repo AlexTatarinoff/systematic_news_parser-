@@ -1,6 +1,4 @@
-# 2.12 синхронизаиия тэгов в БД, если у нас их две...
 
-# %% [code] {"jupyter":{"outputs_hidden":false}}
 # Скрипт для собирания полных данных из статей блогов (полный текст, тэги)
 
 import time
@@ -9,6 +7,7 @@ import random
 import requests
 import json
 import re
+import sys
 
 import pandas as pd
 import numpy as np
@@ -38,31 +37,12 @@ DB_USER = user_secrets.get_secret("DB_USER")
 
 # |%%%%%%%%%%%%%%%%%%%%%%%%%%| ПАРАМЕТРЫ БД |%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
-# вариант с запуском на Kaggle
-# DB_PARAMS = {
-#     "host": DB_HOST,
-#     "database": DB_NAME,
-#     "user": DB_USER,
-#     "password": DB_PASSWORD,
-#     "port": 5432,
-#     "sslmode": "require"
-# }
-
-# # DB_PARAMS_ALL_ARTS
-# DB_PARAMS = {
-#     "host": DB_HOST,
-#     "database": DB_NAME_ALL_ARTS,
-#     "user": DB_USER,
-#     "password": DB_PASSWORD,
-#     "port": 5432,
-#     "sslmode": "require"
-# }
-
-# забираем параметры дефолтный БД
+# забираем параметры дефолтной БД (также будет возможность переопределить их из main)
 DB_CHOICE = config.CURRENT_DB_ALIAS  # 'popular' (дефолт)
 # DB_CHOICE = 'all'
 DB_PARAMS = config.get_db_params(DB_CHOICE)
-
+# print(DB_PARAMS)
+# sys.exit()
 
 TABLE_NAME_ARTICLES = 'articles_briefs'
 TABLE_NAME_BLOGS = 'blogs'
@@ -629,7 +609,15 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
     return all_full_articles, dead_links, missed_articles
 
 
-def main(articles_to_fetch=1):
+def main(articles_to_fetch=ARTICLES_TO_FETCH, db_choice=DB_CHOICE):
+
+    # так удобнее рулить запуском "извне" - можно ПЕРЕОПРЕДЕЛЯТЬ бд для работы
+    global DB_CHOICE, DB_PARAMS
+    DB_CHOICE = db_choice  # возможность запустить парс в ДРУГУЮ БД
+    print('База данных, псевдоним:', DB_CHOICE)
+    DB_PARAMS = config.get_db_params(DB_CHOICE)
+
+    
     # забираем последние N необработанных брифов
     articles_to_parse = get_last_n_urls(DB_PARAMS, TABLE_NAME_ARTICLES, articles_to_fetch)
     if len(articles_to_parse) < 1:
@@ -672,7 +660,7 @@ def main(articles_to_fetch=1):
 
 
 if __name__ == '__main__':
-    main(200)
+    saved_data, dead_links, is_success = main(200, db_choice='all')
 
 '''
 FIXED: 2.12 МДЕ. НАТОЛКНУЛСЯ ЕЩЁ НА ЗАГВОЗДКУ. ТЭГИ! АЙДИ ТЭГАМ МЫ НАЗНАЧАЕМ САМИ... И ИХ НАДО ПОДТЯНУТЬ тоже в НОВУЮ БД...,
