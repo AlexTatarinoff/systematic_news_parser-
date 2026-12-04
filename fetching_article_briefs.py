@@ -1,13 +1,4 @@
-# ПЕРВЫМ ДЕЛОМ ПРОПИСАТЬ СИНХРОН ДЛЯ НОВЫХ КАНАЛОВ!!!1
-#  здесь будет попроще - просто вызвать update_channels_table с другими дб_парамс...
 
-# 2.12 10:30 И тут же DONE )) синхронизаиия айди каналов в БД, если у нас их две...
-
-
-# %% [code]
-# 1.12 (проба) константы читаются из конфига
-#      пофиксил старый баг, что никак не хотело верно показывать реально вставленное число айтемов в БД
-# 30.11 поправки для "нулевого запуска". простой фильтр для статей == all
 # %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 # Скрипт для забирания кратких данных ("брифов") статей из "Популярного"
 # %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -39,17 +30,6 @@ import config
 # выносим функции работы с бд отдельно
 from db_functions import update_launches_table
 
-# вариант с запуском на Kaggle
-# from kaggle_secrets import UserSecretsClient
-# user_secrets = UserSecretsClient()
-# DB_HOST = user_secrets.get_secret("DB_HOST")
-# DB_NAME = user_secrets.get_secret("DB_NAME")
-# DB_PASSWORD = user_secrets.get_secret("DB_PASSWORD")
-# DB_USER = user_secrets.get_secret("DB_USER")
-
-# TG_CHAT_ID = user_secrets.get_secret("tg_chat_id")
-# TG_TOKEN = user_secrets.get_secret("tg_token")
-
 # вариант с конфигом и секретиками .env, то бишь по-взрослому (но крутим всё по-прежнему в кэгл, да)
 # фактически - выбор БД
 DB_CHOICE = config.CURRENT_DB_ALIAS  # 'popular' или "all"
@@ -58,66 +38,21 @@ DB_PARAMS = config.get_db_params(DB_CHOICE)
 
 #|%%%%%%%%%%%%%%%%%%%%%%%%| ПАРАМЕТРЫ БД |%%%%%%%%%%%%%%%%%%%%%%%%|
 
-# вариант с запуском на Kaggle
-# DB_PARAMS = {
-#     "host": DB_HOST,
-#     "database": DB_NAME,
-#     "user": DB_USER,
-#     "password": DB_PASSWORD,
-#     "port": 5432,
-#     "sslmode": "require"
-# }
-
 # лень бегать по всему скрипту исправлять все вхождения... кэгл ацко неудобен в этом плане
 TABLE_NAME_ARTICLES = config.TABLE_NAME_ARTICLES
 TABLE_NAME_BLOGS = config.TABLE_NAME_BLOGS
 TABLE_NAME_AUTHORS = config.TABLE_NAME_AUTHORS
 TABLE_NAME_CHANNELS = config.TABLE_NAME_CHANNELS
 TABLE_NAME_LAUNCHES = config.TABLE_NAME_LAUNCHES
+
 #|%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
 
 # |%%%%%%%%%%%%%%%%%%%%%% ПАРАМЕТРЫ ПАРСЕРА %%%%%%%%%%%%%%%%%%%%%%|
-# headers = {
-#     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-#     "Accept": "application/json"
-# }
-
-# QUERY_BASE_URL = 'https://www.sports.ru/core/post/list/?args='
-
-# параметры для football / best
-# ARGS_FOOTBALL_ARTICLES = {
-#     "filter": {
-#         "type": "section-name",
-#         "name": "football",
-#         "sub-name": "",
-#         "article_type": "best"
-#     },
-#     "feeding": {
-#         "type": "time",
-#         # Для самого первого запроса можно поставить текущее время (в секундах)
-#         "last_published":int(time.time())
-#     }
-# }
-
-# стартовые параметры GET-запроса для получения статей по всем блогам / best
-# ARGS_ALL_ARTICLES = {
-# "filter": {
-#     "type":"homepage",
-#     "article_type":"best"  # best - популярные статьи, all - все статьи
-#   },
-#  "feeding": {
-#      "type":"time",
-#      "last_published":int((datetime.now() + timedelta(hours=3)).timestamp())        # костыль, чтобы УТЦ+3 вставлять
-#    }
-# }
-# |%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
 # вариант с конфигом
 
-# print('Таймшифт', config.BriefsParser.TIMESHIFT)
 TIMESHIFT = config.BriefsParser.TIMESHIFT  # сдвиг стартовой точки парсера, по дефолту 24 часа
-TIMESHIFT = 12
 ARGS_ALL_ARTICLES = config.get_parser_args(DB_CHOICE, TIMESHIFT)
 QUERY_BASE_URL = config.BriefsParser.QUERY_BASE_URL
 headers = config.BriefsParser.headers
@@ -127,21 +62,18 @@ headers = config.BriefsParser.headers
 
 # случай, когда мы запускаем парсер на пустой новёхонькой базе.
 # пока влияет только на то, будут ли соответствия id - название канала НОВЫЕ, а не прописанные в моём json'e
-# FRESH_START = False
-FRESH_START = config.FRESH_START
+FRESH_START = config.FRESH_START   # == False
 
-# PARSE_MODE = 'till_last_saved'
 PARSE_MODE = config.BriefsParser.PARSE_MODE
 PARSE_MODE = 'n_last_articles'
 # для режима "парсить до определённой даты" мы юзаем ту же переменную last_saved_ts, в которую кладём таймстемп даты из PARSE_UNTIL
 # PARSE_UNTIL = '2026-10-15 00:00'
 PARSE_UNTIL = config.BriefsParser.PARSE_UNTIL
 
-# для режима "скачать последние N статей" ('N_last_articles') нужно вручную задать след. константу
+# для режима "скачать последние N статей" ('n_last_articles') нужно вручную задать след. константу
 # не забываем, что реальное кол-во забранных статей будет кратно десяти: задали 3 - получили 10, задали 11 - держите 20
 # ARTICLES_TO_FETCH = 40
 ARTICLES_TO_FETCH = config.BriefsParser.ARTICLES_TO_FETCH
-ARTICLES_TO_FETCH = 50
 
 # простой фильтр для секции "все статьи" ("новые" для спортса). там много мусора, поэтому он имеет смысл
 # class ALL_ARTICLES_FILTER:
@@ -275,6 +207,14 @@ def update_channels_table(db_params, table_name, new_channels):
 
 def get_channel_id_by_name(url):
     '''
+    prev. version comment: "Эта штука нам нужна для того, чтобы вместо темы блога\канала сайта, например, "футбол" записывать числа 1, 2...
+    Чот наверное лишние усилия, ну да ладно, сделал и жаль удалять ))
+    крч,
+    берём урл статьи для блога на спортсе,
+    возвращаем число, соотв. виду спорта (сами определяем этот номер в глоб. словаре CHANNELS).
+    если канал не нашли в урле -> -1, если не нашли канал среди имеющихся - апдейтим словарь, записываем в файлик"
+
+    Актуальное:
     То же самое, что и пред. версия функции, но "более взрослая" - если у нас уже есть БД,
     логичнее хранить инфу "айди - название канала" ТАМ.
 
@@ -298,13 +238,14 @@ def get_channel_id_by_name(url):
 
     if not channel_id:
         print(f'Найден новый канал спорта: {sports_name}. Записываем его в базу данных!')
+        #костыль на костыле)) еслиб сразу писал в БД, автоинкремент поля - и все дела ))
         channel_id = max(CHANNELS.values())+1 if CHANNELS.values() else 1  # иначе упадёт при пустой таблице и самом первом добавлении
         try:
             # обновляем таблицу
             upd_res = update_channels_table(db_params=DB_PARAMS, table_name=TABLE_NAME_CHANNELS, new_channels=[(channel_id, sports_name),])
 
             # костыль для авто-обновления и табл. каналов в ДРУГОЙ БД, чтобы не расходились...
-                # а здесь определим имя бд, в которую НЕ пишем сейчас данные
+                # определяем имя бд, в которую НЕ пишем сейчас данные
             opposite_db_alias = [item for item in config.DB_CHOICES.keys() if DB_CHOICE not in item]
             DB_PARAMS_OPPOSITE = config.get_db_params(opposite_db_alias[0])
             upd_res_sync = update_channels_table(DB_PARAMS_OPPOSITE, TABLE_NAME_CHANNELS, new_channels=[(channel_id, sports_name),])
@@ -424,9 +365,9 @@ def SavingAuthorsData_DB(fetched_authors, db_params, table_name):
         print(f"Всего пришло записей по авторам: {len(fetched_authors)}")
         print(f"Вставлено новых записей: {len(inserted_ids)}")
     except Exception as e:
-        print(f"Произошла ошибка!")
-        err_text = traceback.format_exc()   # полная трассировка как текст
-        print(f"Ошибка: {e}\nПодробнее:\n{err_text}")
+        print(f"Произошла ошибка! {e}")
+        err_text = traceback.format_exc() # трассировка до ошибки
+        print(f"Подробнее:\n{err_text}")
         if conn:
             conn.rollback()
         return False
@@ -438,48 +379,7 @@ def SavingAuthorsData_DB(fetched_authors, db_params, table_name):
 
 # ВТОРОЙ ПОЛНОТЕКСТ-ПАРСЕР: для блогов. "Бесконечная" лента, изначально подгружается 15 статей.
 # КСТАТИ тоже ВАЖНЫЙ МОМЕНТ!
-# Таймстемпы из джсона - они по нулю UTC, то есть на 3 часа меньше реальной даты публикации!
-
-def OLD_get_channel_id_by_name(url):
-    '''
-    Эта штука нам нужна для того, чтобы вместо темы блога\канала сайта, например, "футбол" записывать числа 1, 2...
-    Чот наверное лишние усилия, ну да ладно, сделал и жаль удалять ))
-    крч,
-    берём урл статьи для блога на спортсе,
-    возвращаем число, соотв. виду спорта (сами определяем этот номер в глоб. словаре CHANNELS)
-
-    если канал не нашли в урле -> -1, если не нашли канал среди имеющихся - апдейтим словарь, записываем в файлик
-    '''
-    global CHANNELS
-    # достаём то, что между слэшами перед словом blogs
-    # пример актуального на 11.10.26 урла: 'https://www.sports.ru/football/blogs/3522667.html'
-    #    забыли в регулярке учесть дефис, из-за этого не узнали ice-skating )) fixed
-    id_matching = re.search(r"/([\w-]+)/blogs", url)
-    if id_matching:
-        sports_name = id_matching.group(1)
-    else:
-        print('ИСПРАВИТЬ: Структура урла для статей блогов поменялась, не найден вид спорта в урле', url)
-        # sports_name = 'unknown'
-        return -1
-        
-    # если не в списке самых важных - записываем в "другое"
-    #   хм... а сделаем-ка для интереса самозапись каналов спортса! то есть если не нашли,
-    #     записываем в Чэннелс и даём номер...
-
-    channel_id = CHANNELS.get(sports_name)
-    if not channel_id:
-        print(f'Найден новый канал спорта: {sports_name}. Записываем его в файл начальных данных {CHANNELS_ID_FILENAME}')
-        channel_id = max(CHANNELS.values())+1
-        CHANNELS.update({sports_name: channel_id})
-        try:
-            with open(CHANNELS_ID_FILEPATH, 'w', encoding='utf-8') as f:
-                json.dump(CHANNELS, f, ensure_ascii=False)
-            print('Данные по каналам спорта обновлены')
-        except Exception as e:
-            print('Не удалось записать файл, при след. запуске будут использованы значения channels id по умолчанию.', e)
-
-    return channel_id
-
+# Таймстемпы из джсона - они по нулю UTC, то есть на 3 часа меньше реальной даты публикации
 
 def EndlessFeedDownloading(n_articles=10, last_saved_ts=None) -> list:
     '''
@@ -510,7 +410,6 @@ def EndlessFeedDownloading(n_articles=10, last_saved_ts=None) -> list:
             # аххах, из-за того, что объявляю урл вне цикла что происходит? правильно, в каждой итерации мы скачиваем одни и те же первые брифы...
             # fixed
             url = QUERY_BASE_URL + json.dumps(ARGS_ALL_ARTICLES)
-
             try:
                 # делаем запрос ЧЕРЕЗ СЕССИЮ, она использует уже открытое соединение
                 response = session.get(url, timeout=7)
@@ -565,8 +464,6 @@ def EndlessFeedDownloading(n_articles=10, last_saved_ts=None) -> list:
 
             except requests.exceptions.RequestException as e:
                 print(f"\nСетевая ошибка: {e}")
-                # из-за этого break мы не добирали статей... обнаружил баг только когда на первом же урле таймаут случился и выкинуло из парсера с НУЛЁМ брифов, хотя реквестовал 60 в режиме N-последних
-                # break
 
             iteration += 1
             time.sleep(random.uniform(3, 6))
@@ -582,7 +479,6 @@ def picking_briefs_data(all_articles):
     authors_data_to_save = set() # тут просто айди-имя для авторов
     unique_blog_id  = set() # простой способ скипнуть повторы блог-Id...
     if all_articles:
-        # print(f'{"-"*7} Подключение завершено, выбираем необходимые для ДБ данные {"-"*7}')
         try:
             for post in all_articles:
                 # простейший фильтр от ии-спама и всяких ставок, кол-во лайков больше заданного (1 на момент парсинга 30.11)
@@ -592,8 +488,7 @@ def picking_briefs_data(all_articles):
                     article_likes = article_rating.get('plus')
                     if article_likes is not None:
                         if int(article_likes) <= ALL_ARTICLES_FILTER.likes:
-                            continue
-                            # print('cutted by filter, continu...')
+                            continue    # cutted by filter, continu...
                     else:
                         print(f'ВАЖНО: нашли дикт rating, но его значение plus куда-то пропало... Проверьте бриф:\n{post}')                  
                 else:
@@ -650,6 +545,7 @@ def main(
     till_last_saved
     до последнего сохранённого брифа
     ---
+    till_certain_date
     parse_until
     для режима "парсить до определённой даты" мы юзаем ту же переменную last_saved_ts, в которую кладём таймстемп даты из PARSE_UNTIL
     пример parse_until = '2026-10-15 00:00'
@@ -668,6 +564,7 @@ def main(
     # дублировал из старта в main, чтобы удобнее рулить запуском "извне" - здесь могут ПЕРЕОПРЕДЕЛЯТЬ бд для работы
     global DB_CHOICE, DB_PARAMS, TIMESHIFT, ARGS_ALL_ARTICLES
     DB_CHOICE = db_choice  # вот оно - возможность запустить парс в ДРУГУЮ БД (на тек. момент другая - это все статьи)
+    print('База данных, псевдоним:', DB_CHOICE)
     DB_PARAMS = config.get_db_params(DB_CHOICE)
     ARGS_ALL_ARTICLES = config.get_parser_args(db_choice, TIMESHIFT)
 
@@ -676,16 +573,25 @@ def main(
         last_saved_ts = GetLastSavedDate(DB_PARAMS, TABLE_NAME_ARTICLES)
         if not last_saved_ts:
             print('Не удалось получить дату последнего сохранённого брифа. Переключаем режим в n_last_article')
-            PARSE_MODE = 'N_last_articles'
+            PARSE_MODE = 'n_last_articles'
     elif parse_mode == 'till_certain_date':
-        last_saved_ts = int(datetime.strptime(parse_until, "%Y-%m-%d %H:%M").timestamp())
-    else:
+        try:
+            last_saved_ts = int(datetime.strptime(parse_until, "%Y-%m-%d %H:%M").timestamp())
+        except Exception as e:
+            print(f"Переданная дата {parse_until} для режима 'парсинга до даты' не соответствует формату ГГ-ММ-ДД чч:мм. Выходим...")
+            sys.exit            
+    elif parse_mode == 'n_last_articles':
         last_saved_ts = None
+    else:
+        print(f'Неизвестный режим парсера: {parse_mode}, выходим из скрипта...')
+        sys.exit()
+    
 
     # v.22ноября - забираем каналы ИЗ БД и перекидываем их в глобальный дикт для удобства
     global CHANNELS
     CHANNELS = GetChannelsFromDB(DB_PARAMS, TABLE_NAME_CHANNELS)
 
+    # --- ПОГНАЛИ ПАРСИТЬ ---
     # в connect_success пока не делаем различий между проблемами коннекта и парсинга
     arts, connect_success = EndlessFeedDownloading(articles_to_fetch, last_saved_ts)
     
@@ -713,4 +619,7 @@ def main(
 
 
 if __name__ == '__main__':
-    main(db_choice='all')
+    saved_data, is_success = main()
+
+#db_choice='all' - для оркестра
+# !popular - запускается по дефолту, если отдельно скрипт стартовать!
