@@ -1,4 +1,6 @@
+# %% [code]
 # %% [code] {"jupyter":{"outputs_hidden":false},"execution":{"iopub.status.busy":"2026-12-03T04:35:46.347494Z","iopub.execute_input":"2026-12-03T04:35:46.347852Z","iopub.status.idle":"2026-12-03T04:35:46.353934Z","shell.execute_reply.started":"2026-12-03T04:35:46.347829Z","shell.execute_reply":"2026-12-03T04:35:46.352399Z"}}
+# 4.12 джсон->Kaggle: убрали код с !kaggle, потому что падает при импорте
 # 3.12 7:30 сохраняем джсон в датасет на кэггл, если беда с БД
 # 3.12 читаем из конфига
 # 2.12 23:45 возможность выбора бд при запуске скрипта извне
@@ -21,6 +23,7 @@ import pandas as pd
 import numpy as np
 import psycopg2
 import traceback
+import subprocess
 
 import config
 
@@ -88,7 +91,12 @@ def saving_to_kaggle(fname, dataset_id):
         os.makedirs(upload_dir, exist_ok=True)
         
         # Скачиваем все существующие файлы из датасета в upload_dir
-        !kaggle datasets download -d {dataset_id} -p {upload_dir} --unzip
+        # !kaggle datasets download -d {dataset_id} -p {upload_dir} --unzip
+        # 3. Скачиваем существующие файлы из датасета в upload_dir (без !kaggle, потому что оно упадёт при импорте в оркестратор...)
+        subprocess.run(
+            ["kaggle", "datasets", "download", "-d", dataset_id, "-p", upload_dir, "--unzip"],
+            check=True,
+        )
         
         # Копируем туда же  новый файл (если имена совпадут — он обновится)
         shutil.copy(f"/kaggle/working/{fname}", f"{upload_dir}/{fname}")
@@ -103,7 +111,22 @@ def saving_to_kaggle(fname, dataset_id):
             json.dump(metadata, f)
         
         # Загружаем все файлы обратно как новую версию
-        !kaggle datasets version -p {upload_dir} -m "Added {fname}" --dir-mode zip
+        # !kaggle datasets version -p {upload_dir} -m "Added {fname}" --dir-mode zip
+        # аналогично, убрали !кэггл
+        subprocess.run(
+            [
+                "kaggle",
+                "datasets",
+                "version",
+                "-p",
+                upload_dir,
+                "-m",
+                f"Added {fname}",
+                "--dir-mode",
+                "zip",
+            ],
+            check=True,
+        )
         print('\nУспешно добавили файл в датасет на Kaggle!')
         
     except Exception as e:
@@ -304,6 +327,7 @@ def SavingFullArticles_DB(fetched_articles, db_params, table_name):
 Если парсилось несколько статей, это сигнал проверить парсер: отсутствие тэгов в неск. статьях подряд маловероятно!
 ''')
         # ------------ ВСТАВКА непосредственно, самое простое :) ---------------
+        #  upd.4.12 по факту нам не нужны джсоны с тэгами в таблице, если пред. этап отработал - инфа о соотв. id статьи-тэг сохранена. Но я уже сделал Анализатор под такую структуру, пока не буду переделывать...
         query = f"""
             INSERT INTO {table_name} (
                 article_id, full_text, chars_count, words_count, tags, images_count, images_urls
@@ -311,7 +335,7 @@ def SavingFullArticles_DB(fetched_articles, db_params, table_name):
             VALUES %s
             ON CONFLICT (article_id)
             DO NOTHING
-            RETURNING article_id; -- База вернет ID только тех строк, которые РЕАЛЬНО вставились;
+            RETURNING article_id; -- База вернет ID только тех строк, которые РЕАЛЬНО вставились
         """
         inserted_rows = execute_values(cursor, query, fetched_articles, fetch=True)
         inserted_ids = [row for row in inserted_rows]
@@ -407,7 +431,9 @@ def updating_failed_links(dlinks, db_params, table_name):
     return q_results
 
 def SavingFullArticles_JSON(fetched_articles, filename='full_articles_data'):
-
+    '''
+    Записывает напарсенное добро в джсончик, чтобы не пропало
+    '''
     # обеспечиваем уникальное имя файла - даты-времени хватит )
     unique_suffix = datetime.now(config.MSK).strftime("%Y%m%d_%H%M%S")  
     fname = filename + '_' + unique_suffix + '.json'
@@ -436,8 +462,7 @@ def FailedToSave(first_last, msg='we have failed to save data...'):
     print('%'*60)
     return
 
-def clean_parsed_news(text):
-
+def clean_parsed_text(text):
     text = " ".join(text.split())
     return text
 
@@ -474,7 +499,7 @@ def parse_fullarticle_page(bs_tree, art_url):
         full_text += paragraph.text + ' '
 
     # отделяем заголовок (я поставил просто перенос, иишка посоветовала добавить второй и чуток маркдауна:)
-    full_text = '# '+ art_title + '\n\n' + clean_parsed_news(full_text)
+    full_text = '# '+ art_title + '\n\n' + clean_parsed_text(full_text)
 
     chars_count = len(full_text) - 4 # поправка на хэш и 2 перевода строки, см. выше :) Кст: переводы строки СЧИТАЮТСЯ эа символы, поэтому не совсем точное тут...
     words_count = len(full_text.split()) - 1  # аналогично.
@@ -540,7 +565,6 @@ def parse_fullarticle_page(bs_tree, art_url):
                 print(f'У новостного тэга на странице {art_url} нет гиперссылки')
         # Это апдейт - сразу переводим в json, чтобы беспроблемно закинуть в БД
         tags_list = json.dumps(tags_list, ensure_ascii=False)
-    # print('text:', full_text, chars_count, words_count, tags_list, images_count, images_json)
     return (full_text, chars_count, words_count, tags_list, images_count, images_json)
 
 # ----- вспомогательный генератор батчей -----
@@ -691,7 +715,7 @@ def main(articles_to_fetch=ARTICLES_TO_FETCH, db_choice=DB_CHOICE):
 
 
 if __name__ == '__main__':
-    svd_data, dd_links, success = main(articles_to_fetch=20, db_choice='all')
+    svd_data, dd_links, success = main(articles_to_fetch=10, db_choice='all')
 
 '''
 FIXED: 2.12 МДЕ. НАТОЛКНУЛСЯ ЕЩЁ НА ЗАГВОЗДКУ. ТЭГИ! АЙДИ ТЭГАМ МЫ НАЗНАЧАЕМ САМИ... И ИХ НАДО ПОДТЯНУТЬ тоже в НОВУЮ БД...,
@@ -727,7 +751,7 @@ FIXED: 2.12 МДЕ. НАТОЛКНУЛСЯ ЕЩЁ НА ЗАГВОЗДКУ. ТЭ�
 '''
 
 # %% [code] {"execution":{"iopub.status.busy":"2026-12-03T04:36:46.341502Z","iopub.execute_input":"2026-12-03T04:36:46.342518Z","iopub.status.idle":"2026-12-03T04:36:46.348143Z","shell.execute_reply.started":"2026-12-03T04:36:46.342481Z","shell.execute_reply":"2026-12-03T04:36:46.347164Z"}}
-svd_data
+# svd_data
 # dd_links
 # success
 
