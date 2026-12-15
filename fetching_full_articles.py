@@ -1,11 +1,3 @@
-# %% [code]
-# %% [code] {"jupyter":{"outputs_hidden":false},"execution":{"iopub.status.busy":"2026-12-03T04:35:46.347494Z","iopub.execute_input":"2026-12-03T04:35:46.347852Z","iopub.status.idle":"2026-12-03T04:35:46.353934Z","shell.execute_reply.started":"2026-12-03T04:35:46.347829Z","shell.execute_reply":"2026-12-03T04:35:46.352399Z"}}
-# 4.12 джсон->Kaggle: убрали код с !kaggle, потому что падает при импорте
-# 3.12 7:30 сохраняем джсон в датасет на кэггл, если беда с БД
-# 3.12 читаем из конфига
-# 2.12 23:45 возможность выбора бд при запуске скрипта извне
-# 2.12 синхронизаиия тэгов в БД, если у нас их две...
-
 # %% [code] {"jupyter":{"outputs_hidden":false},"execution":{"iopub.status.busy":"2026-12-03T04:35:46.907665Z","iopub.execute_input":"2026-12-03T04:35:46.908018Z","iopub.status.idle":"2026-12-03T04:36:23.299873Z","shell.execute_reply.started":"2026-12-03T04:35:46.907993Z","shell.execute_reply":"2026-12-03T04:36:23.298600Z"}}
 # Скрипт для собирания полных данных из статей блогов (полный текст, тэги)
 
@@ -462,6 +454,14 @@ def FailedToSave(first_last, msg='we have failed to save data...'):
     print('%'*60)
     return
 
+def process_absent_arts(absent_arts):
+    '''
+    что-то делаем в случаях статей, где нет текста 
+    (такое бывает, авторы постят только картинки или интерактив, пример https://www.sports.ru/football/blogs/3127995.html)
+    '''
+    print('ВАЖНО: В следующих статьях не обнаружен текст, либо были ещё какие-то проблемы с парсингом:', absent_arts)
+
+    
 def clean_parsed_text(text):
     text = " ".join(text.split())
     return text
@@ -474,6 +474,10 @@ def parse_fullarticle_page(bs_tree, art_url):
 
     # -------  РАЗБИРАЕМ ТЕКСТ ------- #
 
+    # флаг, который будет сигнализировать о непринципиальных проблемах парса (пример: текста не нашли.
+    #    Мы не знаем, то ли его реально нет, то ли тэги\классы изменились, и не хотим пропускать посл. событие)
+    is_parsing_ok = True
+    
     art_title = bs_tree.find('div', class_='document-header__title')
     if art_title:
         art_title = art_title.text
@@ -489,14 +493,18 @@ def parse_fullarticle_page(bs_tree, art_url):
 
     # разбираем весь текст по параграфам (.get_text() не юзаем, в новостях попадались карточки матчей)
     full_text_html = full_article.find_all('p', class_='sb-paragraph sb-paragraph--regular')
-    
-    if not full_text_html:
-        print(f'ПРОВЕРИТЬ: возможно, критично. Параграфов полной статьи не обнаружено на странице {art_url}, пропускаем её')
-        return None
-    
+
     full_text = ''
-    for paragraph in full_text_html:
-        full_text += paragraph.text + ' '
+    if not full_text_html:       
+        print(f'ПРОВЕРИТЬ: возможно, критично. Параграфов полной статьи не обнаружено на странице {art_url}, пропускаем её')     
+        # 15.12 пока убрал возврат None, накопилось много статей просто без текста
+        # return None
+        
+        # вместо остановки парса продолжаем дальше, но флаг поднимем
+        is_parsing_ok = False
+    else:
+        for paragraph in full_text_html:
+            full_text += paragraph.text + ' '
 
     # отделяем заголовок (я поставил просто перенос, иишка посоветовала добавить второй и чуток маркдауна:)
     full_text = '# '+ art_title + '\n\n' + clean_parsed_text(full_text)
@@ -565,13 +573,14 @@ def parse_fullarticle_page(bs_tree, art_url):
                 print(f'У новостного тэга на странице {art_url} нет гиперссылки')
         # Это апдейт - сразу переводим в json, чтобы беспроблемно закинуть в БД
         tags_list = json.dumps(tags_list, ensure_ascii=False)
-    return (full_text, chars_count, words_count, tags_list, images_count, images_json)
+        
+    return (full_text, chars_count, words_count, tags_list, images_count, images_json), is_parsing_ok
 
 # ----- вспомогательный генератор батчей -----
 
-def generating_batches(lst: list, n_batches: int = 20):
+def generating_batches(lst: list, n_batches: int = 30):
     '''
-    разбиваем входящий список на n_batches кусков (по дефолту, 20)
+    разбиваем входящий список на n_batches кусков (по дефолту, 30)
     выдаём назад в режиме генератора
     '''
     for i in range(0, len(lst), n_batches):
@@ -580,7 +589,7 @@ def generating_batches(lst: list, n_batches: int = 20):
 
 # ----- Функция для забирания урлов и отправления их в парсер -----
 
-def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
+def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=1000)-> list:
     '''
     В простом цикле перебираем урлы новостей, коннектимся к каждому и спарсиваем полный текст + тэги
     start_url: для универсальности. сейчас парсер заточен на спортс, но можно прокидывать этот урл в парсер и менять тэги\классы под чемпионат.ком, например
@@ -596,6 +605,7 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
     # счётчики. особо не нужны, но пусть остаются
     articles_parsed = 0
     missed_articles = 0
+    absent_articles_ids = []  # сюда будем записывать статьи, в которые успешно зашли, но содержимого там не нашли...
     missed_pages = 0
     pages_downloaded = 0
     total_batches_num = 1 + len(urls_for_fetching) // pref_batch
@@ -612,12 +622,12 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
         # весь enumerate нужен только чтобы не сидеть паузу после самого посл. батча (и не вводить доп проверки и переменные, чтобы это побороть, как в прошлом скрипте я делал)
         if b_count > 0:         # блок врубается со второго батча
             # между батчами отдыхаем дольше
-            delay = random.uniform(10, 20)
+            delay = random.uniform(8, 15)
             time.sleep(delay)
 
         for url in batched_ids:
             try:
-                response = session.get(url[1], timeout=7)
+                response = session.get(url[1], timeout=10)
                 if response.status_code == 200:
                     pages_downloaded += 1
                 else:
@@ -625,17 +635,21 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
                     missed_pages += 1
                     dead_links.append((url[1], response.status_code))
                     # немного подождём в таким случае, прежде чем продолжать...
-                    delay = random.uniform(11, 15)
+                    delay = random.uniform(10, 18)
                     time.sleep(delay)
                     continue
 
                 tree = BeautifulSoup(response.content, 'html.parser')
-                one_full_article = parse_fullarticle_page(tree, url[1])
+                one_full_article, was_it_ok = parse_fullarticle_page(tree, url[1])
                 # если новость (1-й элемент возврата) не нашли на этой странице, скипаем (например, статья с расписанием или ТЭГИ\КЛАССЫ изменили)
                 if not one_full_article:
                     print(f'ВАЖНО: Не нашли статьи на странице {url[1]}')
+                    absent_articles_ids.append(url[1])
                     missed_articles += 1
                     continue
+                # если не нашли текста, но остальное в порядке, всё равно занесём статью в пропущенные
+                if not was_it_ok:
+                    absent_articles_ids.append(url[1])
                 # пробрасываем id статьи далее по пайплайну, будет оченно нужен!
                 one_full_article = (url[0], *one_full_article)
                 all_full_articles.append(one_full_article)
@@ -648,12 +662,17 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=20)-> list:
                 continue
 
             # рандомная пауза между урлами в батче
-            delay = random.uniform(5, 8)
+            delay = random.uniform(4, 8)
             time.sleep(delay)
 
         # небольшой лог после батча, чтобы было видно, что работаем...
         print(f'Обработано урлов: {len(batched_ids)}, батч № {b_count+1} из {total_batches_num}')
 
+    # 15.12 если были статьи, в которых не нашли чего-то нужного,
+    # (ну, тут только текст, тэги и картинки у нас могут отсутствовать), то надо их как-то обработать. Пока просто покажем их скопом
+    if len(absent_articles_ids) > 0:
+        process_absent_arts(absent_articles_ids)
+        
     end_time_get = time.perf_counter()
     duration_get = end_time_get - start_time_get
     print('-'*30)
@@ -715,44 +734,4 @@ def main(articles_to_fetch=ARTICLES_TO_FETCH, db_choice=DB_CHOICE):
 
 
 if __name__ == '__main__':
-    svd_data, dd_links, success = main(articles_to_fetch=10, db_choice='all')
-
-'''
-FIXED: 2.12 МДЕ. НАТОЛКНУЛСЯ ЕЩЁ НА ЗАГВОЗДКУ. ТЭГИ! АЙДИ ТЭГАМ МЫ НАЗНАЧАЕМ САМИ... И ИХ НАДО ПОДТЯНУТЬ тоже в НОВУЮ БД...,
-иначе айди будут не совпадать... Хорошо хоть толком эти айди в коде и в бд почти не юзаются, много править не нужно... (кст ЛОЛ это ещё один КОСЯК, я по-прежнему записываю поле Тэгс как джсон, а потом его разбираю, вместо того, чтобы писать туда айдишники тэгов (как с авторами!) лол)
-ПОКА: ОЧИСТИТЬ ТАБЛУ С ТЭГАМИ В НОВОЙ БД, ДОБАВИТЬ Ф-ИЮ В ТАБЛИЧКО-СТРОЕНИЕ...
-
-есть статьи просто из одной картинки: https://www.sports.ru/football/blogs/3567326.html
-парсер на них ругается, но продолжает "КРИТИЧНО: параграфов полной статьи не обнаружно на странице https://www.sports.ru/football/blogs/3567326.html, выходим"
-Выходить тут, конечно, НЕ НУЖНО. поправлю текст
-
-30.11 1. НАЧАТЬ ЗАПОЛНЯТЬ КОНФИГ, РАЗОБРАТЬСЯ, КАКИЕ КОНСТАНТЫ ГДЕ ХРАНИТЬ И КАК ЗАБИРАТЬ
-    2. В ФЕТЧЕ БРИФОВ: ВВЕСТИ КОНСТАНТУ ЗАДЕРЖКИ В 1 ДЕНЬ ПРИ ПАРСИНГЕ ВСЕХ СТАТЕЙ. ТАКЖЕ СДЕЛАТЬ КОНСТАНТУ РЕЖИМА - ВСЕ СТАТЬИ ИЛИ ПОПУЛЯРНЫЕ! В ЗАВИСИМОСТИ ОТ ЭТОГО ПЕРЕКЛЮЧАТЬ ФИЛЬТР В БРИФАХ...
-    3. РАЗОБРАТЬСЯ, ПОЧЕМУ ПУСТО В АРТИКЛ-ТЭГЗ-МАППИНГ! ВИДИМО, ДЕЛАЛ 1 РАЗ КАКИМ-ТО СКРИПТОМ...
-    
-22.11 УЖЕ НЕСКОЛЬКО РАЗ НЕТ КОННЕКТА К ОДНОЙ НОВОСТИ, ВИДИМО УДОЛИЛИ
-
-Надо сделать штуку, чтобы не лезть в такое постоянно.
-После каждого прогона - добавляем проблемные урлы в отд. таблицу и записываем туда счётчик, и + 1, если там урлы такие есть
-
-И если счётчик превысил цифру 5 - "вычёркиваем" его из таблицы брифов, в поле full text можно записать чтонить вроде
-"недоступная статья по результатам N проверок" (главное чтобы не NULL, чтобы айди не подхватывался для проверки в след. заход).
-апд. А, не, у меня там флаг... WHERE has_full_text = FALSE
-
-То есть надо наверное добавить ещё поле типа deleted или inaccessible, и собирать статьи на фуллтекст_парс с условие WHERE has_full_text = FALSE AND deleted = FALSE
-'''
-
-'''
-26.11 FIXED:
-
-Подключаемся к таблице articles_briefs, чтобы забрать 20 записей без полного текста...
-☑ Успешно получено записей: 0
-Обрабатывать нечего! Отдыхаем.
-'''
-
-# %% [code] {"execution":{"iopub.status.busy":"2026-12-03T04:36:46.341502Z","iopub.execute_input":"2026-12-03T04:36:46.342518Z","iopub.status.idle":"2026-12-03T04:36:46.348143Z","shell.execute_reply.started":"2026-12-03T04:36:46.342481Z","shell.execute_reply":"2026-12-03T04:36:46.347164Z"}}
-# svd_data
-# dd_links
-# success
-
-# %% [code]
+    svd_data, dd_links, success = main(articles_to_fetch=6000, db_choice='all')
