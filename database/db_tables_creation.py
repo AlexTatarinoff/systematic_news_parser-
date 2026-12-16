@@ -1,7 +1,6 @@
-# %% [code]
+﻿# %% [code]
 # -*- coding: utf-8 -*-
-
-#### ноутбучек создания таблиц для парсера в бд. полностью добит 2.12
+# поправил размер тайтла для брифов - 255 внезапно оказалось мало на нескольких десятках тыщщ статей
 
 import time
 import math
@@ -22,13 +21,13 @@ from psycopg2.extras import execute_values
 
 import config
 
-# добавляем род. каталог в пути, чтобы видеть конфиг
+# поднимаемся на ступень выше и добавляем её в пути поиска модулей
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 #|%%%%%%%%%%%%%%%%%%%%%%%%%%| ПАРАМЕТРЫ БД |%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
-# ТАБЛИЦЫ БУДУТ СОЗДАВАТЬСЯ В БД С ИМЕНЕМ "NAME" ИЗ ФАЙЛА .env, не NAME_ALL_ARTS!
+# ТАБЛИЦЫ БУДУТ СОЗДАВАТЬСЯ В БД С ИМЕНЕМ "NAME" ИЗ ФАЙЛА .enc, не NAME_ALL_ARTS!
 
 # фактически - выбор БД
 DB_CHOICE = config.CURRENT_DB_ALIAS  # 'popular' (дефолт)
@@ -54,6 +53,9 @@ START_TAGS_PATH = config.START_TAGS_PATH
 
 #|%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
+print(START_TAGS_PATH)
+
+print(chtoby_ne_zaterlo_db!)
 
 # функции пригодятся для инит.скрипта, в котором будут создаваться таблички в БД!
 def create_channels_table(db_params, table_name):
@@ -181,7 +183,7 @@ def create_all_tables(db_params):
         CREATE TABLE IF NOT EXISTS {TABLE_NAME_ARTICLES} (
             "article_id" bigint,
             "published_at" timestamp with time zone NOT NULL,
-            "title" varchar(255) NOT NULL,
+            "title" varchar(512) NOT NULL,
             "authors_id" jsonb,
             "blog_id" integer,
             "channel_id" smallint,
