@@ -1,4 +1,3 @@
-# %% [code] {"jupyter":{"outputs_hidden":false},"execution":{"iopub.status.busy":"2026-12-03T04:35:46.907665Z","iopub.execute_input":"2026-12-03T04:35:46.908018Z","iopub.status.idle":"2026-12-03T04:36:23.299873Z","shell.execute_reply.started":"2026-12-03T04:35:46.907993Z","shell.execute_reply":"2026-12-03T04:36:23.298600Z"}}
 # Скрипт для собирания полных данных из статей блогов (полный текст, тэги)
 
 import time
@@ -627,7 +626,7 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=1000)-> list:
 
         for url in batched_ids:
             try:
-                response = session.get(url[1], timeout=10)
+                response = session.get(url[1], timeout=8)
                 if response.status_code == 200:
                     pages_downloaded += 1
                 else:
@@ -635,7 +634,7 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=1000)-> list:
                     missed_pages += 1
                     dead_links.append((url[1], response.status_code))
                     # немного подождём в таким случае, прежде чем продолжать...
-                    delay = random.uniform(10, 18)
+                    delay = random.uniform(8, 18)
                     time.sleep(delay)
                     continue
 
@@ -662,7 +661,7 @@ def urls_pages_batch_processing(urls_for_fetching:list, pref_batch=1000)-> list:
                 continue
 
             # рандомная пауза между урлами в батче
-            delay = random.uniform(4, 8)
+            delay = random.uniform(4, 7)
             time.sleep(delay)
 
         # небольшой лог после батча, чтобы было видно, что работаем...
@@ -734,4 +733,4 @@ def main(articles_to_fetch=ARTICLES_TO_FETCH, db_choice=DB_CHOICE):
 
 
 if __name__ == '__main__':
-    svd_data, dd_links, success = main(articles_to_fetch=6000, db_choice='all')
+    svd_data, dd_links, success = main(articles_to_fetch=2000, db_choice='all')
