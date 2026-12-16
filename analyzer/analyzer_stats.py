@@ -1,4 +1,4 @@
-
+# %% [code] {"id":"FkvTMyxO8L5b","execution":{"iopub.status.busy":"2026-12-13T23:29:19.642709Z","iopub.execute_input":"2026-12-13T23:29:19.643008Z","iopub.status.idle":"2026-12-13T23:29:21.349376Z","shell.execute_reply.started":"2026-12-13T23:29:19.642983Z","shell.execute_reply":"2026-12-13T23:29:21.348515Z"},"jupyter":{"outputs_hidden":false}}
 # ==========================================================
 # ------------===  СТАТ. ФУНКЦИИ, АГРЕГАЦИИ  ===------------
 # ==========================================================
@@ -54,6 +54,22 @@ MIN_ART_THRESHOLD = config.MIN_ART_THRESHOLD
 
 # фильтр удаляет из анализа авторов, которые преуспели в спаме иишными и околоподобными статьями
 NEIROSPAM_FILTER = config.NEIROSPAM_FILTER 
+
+# эта штука нам поможет "прокидывать" дикт с id->имя_автора в видимости всего скрипта!
+_AUTHORS_CACHE = None
+
+
+# по подсказке ИИ заменил костыльную добавку дикта с авторами в аргумент функций на инит в глобальную переменную
+def init_authors(authors_names: dict):
+    """Явная инициализация словаря на старте основного скрипта."""
+    global _AUTHORS_CACHE
+    _AUTHORS_CACHE = authors_names
+
+def get_author_name(author_id) -> str:
+    if _AUTHORS_CACHE is None:
+        raise RuntimeError("Словарь авторов не инициализирован! Вызови init_authors()")
+    return _AUTHORS_CACHE.get(author_id, str(author_id))
+
 
 # :::::::::  базовая инфа по статьям в разрезе каналов  :::::::::
 
@@ -115,8 +131,8 @@ def stat_basic(df, date_from=None, date_to=None,
     )
 
     #upd 12.12 добавим имена. дублирование того, что ниже по Анализатору, ну да ладно
-    authors_names = dict(adu.GetAuthorsNames(df_final['most_talkative_author_url'].to_list(), db_params))
-    df_final['most_talkative_author'] = df_final['most_talkative_author_url'].map(authors_names)
+    # authors_names = dict(adu.GetAuthorsNames(df_final['most_talkative_author_url'].to_list(), db_params))
+    df_final['most_talkative_author'] = df_final['most_talkative_author_url'].map(get_author_name)
 
     # для удобства сгенерим урлы вместо айдишников (надо ещё подковырять сохранятор дфреймов, чтобы урлы прописывал в хтмл как ссылки...)
     df_final['most_talkative_author_url'] = df_final['most_talkative_author_url'].apply(lambda x: 'https://www.sports.ru/profile/'+str(x))
@@ -353,7 +369,7 @@ def stat_authors_dis_ratio(df, topN=7, date_from=None, date_to=None,
 # %% [code] {"id":"y5JRGMa7iZeQ","execution":{"iopub.status.busy":"2026-12-13T08:16:09.141430Z","iopub.execute_input":"2026-12-13T08:16:09.142836Z","iopub.status.idle":"2026-12-13T08:16:09.187866Z","shell.execute_reply.started":"2026-12-13T08:16:09.142799Z","shell.execute_reply":"2026-12-13T08:16:09.186671Z"},"jupyter":{"outputs_hidden":false}}
 # ----- СТАТА: статьи с наибольшим количеством проголосовавших -----
 
-def stat_arts_most_voted(df, init_authors, authors_names, topN=10, date_from=None, date_to=None,
+def stat_arts_most_voted(df, init_authors, topN=10, date_from=None, date_to=None,
                          saving=False, stat_by_channels=False, output_folder=Path('')):
     '''
     Считаем и тут же показываем\сохраняем в табличке статьи с наибольшим
@@ -390,7 +406,7 @@ def stat_arts_most_voted(df, init_authors, authors_names, topN=10, date_from=Non
 
     # а теперь айдишники превращаем в имена авторов (предусмотрели NaN, из-за которых выражение падает )
     art_most_voted['authors_name'] = art_most_voted['authors_id'].apply(
-        lambda x: ', '.join([authors_names.get(id, '{неизвестен}') for id in x])
+        lambda x: ', '.join([get_author_name(id) for id in x])
         if isinstance(x, list) else '{неизвестен}'
         )
     art_most_voted = art_most_voted.drop('authors_id', axis=1)    # айди нам больше не нужен...
@@ -481,15 +497,16 @@ def stat_authors_dis_like_max(df, topN=5, date_from=None, date_to=None, saving=F
         .map(dict(zip(df['article_id'], df['authors_id'])))
     )
 
+    #15.12 такое получение не работает в новой архитектуре... закостылил пробросом словаря из основного скрипта Анализатора
     # разворачиваем айдишки в одномерный список, чтобы получить из БД имена
-    flattened_aut_ids = [aid for aidrow in agg_topdislikes['authors_id'].values for aid in aidrow]
+    # flattened_aut_ids = [aid for aidrow in agg_topdislikes['authors_id'].values for aid in aidrow]
     # получаем имена
-    id_to_map = adu.GetAuthorsNames(flattened_aut_ids, DB_PARAMS)
+    # id_to_map = adu.GetAuthorsNames(flattened_aut_ids, DB_PARAMS)
     # "диктуем" имена :)
-    dict_id_to_map = dict(id_to_map)
+    # dict_id_to_map = dict(id_to_map)
     agg_topdislikes['authors_name'] = (
         agg_topdislikes['authors_id']
-        .apply(lambda x: ', '.join(dict_id_to_map.get(item, '(неизвестно)') for item in x)) # для красоты записали как строки, через запятую
+        .apply(lambda x: ', '.join(get_author_name(item) for item in x)) # для красоты записали как строки, через запятую
     )
 
     # не нужно для вывода
@@ -517,12 +534,14 @@ def stat_authors_dis_like_max(df, topN=5, date_from=None, date_to=None, saving=F
 
     agg_toplikes['authors_id'] = agg_toplikes['article_id'].map(dict(zip(df['article_id'], df['authors_id'])))
 
+    
+    # 16.12 переделал всё изящнее, с сохр. дикта с авторами в одном месте - get_author_name, чтобы не лезть в БД и не прокидывать в функции как аргумент
     # разворачиваем айдишки в одномерный список, чтобы получить из БД имена
-    flattened_aut_ids = [aid for aidrow in agg_toplikes['authors_id'].values for aid in aidrow]
+    # flattened_aut_ids = [aid for aidrow in agg_toplikes['authors_id'].values for aid in aidrow]
     # получаем имена
-    id_to_map = adu.GetAuthorsNames(flattened_aut_ids, DB_PARAMS)
+    # id_to_map = adu.GetAuthorsNames(flattened_aut_ids, DB_PARAMS)
     # "диктуем" имена :)
-    dict_id_to_map = dict(id_to_map)
+    # dict_id_to_map = dict(id_to_map)
     # в цикле пересобираем колонку с именами по строкам
     # names_column = []
     # for row in agg_toplikes['authors_id']:
@@ -535,7 +554,7 @@ def stat_authors_dis_like_max(df, topN=5, date_from=None, date_to=None, saving=F
     # решил в лоб, но всё можно сделать изящнее через лямбду :)
     agg_toplikes['authors_name'] = (
         agg_toplikes['authors_id']
-        .apply(lambda x: ', '.join(dict_id_to_map.get(item, '(неизвестно)') for item in x)) # для красоты записали как строки, через запятую
+        .apply(lambda x: ', '.join(get_author_name(item) for item in x)) # для красоты записали как строки, через запятую
     )
 
     # этот ид не нужн для вывода
@@ -651,7 +670,7 @@ def stat_authors_polarity(df, topN=7, date_from=None, date_to=None,
 # %% [code] {"id":"ifM0B6JWJXjD","execution":{"iopub.status.busy":"2026-12-13T23:34:28.489623Z","iopub.execute_input":"2026-12-13T23:34:28.490447Z","iopub.status.idle":"2026-12-13T23:34:28.499156Z","shell.execute_reply.started":"2026-12-13T23:34:28.490415Z","shell.execute_reply":"2026-12-13T23:34:28.498149Z"},"jupyter":{"outputs_hidden":false}}
 # ----- топ-N статей с самой высокой полярностью -----
 
-def stat_art_polarity_top(df, authors_names, topN=7, date_from=None, date_to=None,
+def stat_art_polarity_top(df, topN=7, date_from=None, date_to=None,
                           min_votes_threshold=MIN_VOTES_THRESHOLD,
                           saving=False, output_folder=None,
                           fname_prefix='art_polarity_top'):
@@ -675,7 +694,7 @@ def stat_art_polarity_top(df, authors_names, topN=7, date_from=None, date_to=Non
     pr_by_articles.drop('article_id', axis=1, inplace=True)
 
     # а теперь айдишники превращаем в имена авторов
-    pr_by_articles['authors_name'] = pr_by_articles['authors_id'].apply(lambda x: ', '.join([authors_names[id] for id in x]))
+    pr_by_articles['authors_name'] = pr_by_articles['authors_id'].apply(lambda x: ', '.join([get_author_name(id) for id in x]))
 
     # какие столбцы нам нужны для показа polarity статей, и в оптимальном порядке. например, урлы не на другом экране
     cols_for_pr = ['polarity_ratio','title','channel_name','article_url','authors_name','dislikes_ratio','votes_total']
@@ -880,8 +899,8 @@ def stat_tags_main(df, topN=20, date_from=None, date_to=None,
 <b>likes_mean</b> - среднее количество лайков для статей с данным тэгом<br>
 <b>dislikes_pct</b> - процент дизлайков для статей с данным тэгом.<br>
 <br>Выборка:<br>статьи, получившие за указанный период столько же (или больше) голосов, сколько получили 95% статей, но не меньше 3.
-<br>(плюс) .query('art_count > 2 and authors_num > 1')
     '''
+# <br>(плюс) .query('art_count > 2 and authors_num > 1')    
     if saving:
         table_path = saving_results(
             table=tags_main_stats, date_from=date_from, date_to=date_to,
@@ -1066,7 +1085,7 @@ def stat_tags_frequency(
 # ----- "Топ тэггеров" с байесовским сглаживанием -----
 
 def stat_tags_taggers_rating(
-        df, authors_names, topN=10, date_from=None, date_to=None,
+        df, topN=10, date_from=None, date_to=None,
         saving=False, output_folder=None, fname='top_taggers', caption=''):
     '''
     Вычисляем топ любителей ставить тэги. Это не абсолютный топ, а рейтинг,
@@ -1092,7 +1111,7 @@ def stat_tags_taggers_rating(
 
     tags_art_author_stats['authors_id'] = tags_art_author_stats['authors_id'].astype(int)
     # имена вместо айди
-    tags_art_author_stats['authors_name'] = tags_art_author_stats['authors_id'].map(authors_names)
+    tags_art_author_stats['authors_name'] = tags_art_author_stats['authors_id'].map(get_author_name)
 
 
     # tags ratio
@@ -1185,7 +1204,7 @@ def stat_tags_likeability(df, topN=7, date_from=None, date_to=None,
 # %% [code] {"id":"uyLuwICtLRof","execution":{"iopub.status.busy":"2026-12-13T08:16:09.622451Z","iopub.execute_input":"2026-12-13T08:16:09.622789Z","iopub.status.idle":"2026-12-13T08:16:09.657846Z","shell.execute_reply.started":"2026-12-13T08:16:09.622762Z","shell.execute_reply":"2026-12-13T08:16:09.656762Z"},"jupyter":{"outputs_hidden":false}}
 # ----- второе "ноухау" :) - метрика trendiness!  -----
 
-def stat_authors_trendiness(df, authors_names, top_tags_df):
+def stat_authors_trendiness(df, top_tags_df):
     '''
     Рассчитываем "трендовость" авторов - это нам нужно, чтобы получить трендисов и митчей,
         посередине этот рейтинг непоказательный.
@@ -1234,7 +1253,7 @@ def stat_authors_trendiness(df, authors_names, top_tags_df):
     )
 
     trendiness['trendiness_unique_tags_pct'] = 100*trendiness['unique_tops'] / trendiness['unique_num_tags']
-    trendiness['author_name'] = trendiness['authors_id'].map(authors_names)
+    trendiness['author_name'] = trendiness['authors_id'].map(get_author_name)
     trendiness['author_url'] = 'https://www.sports.ru/profile/' + trendiness['authors_id'].apply(lambda x: str(x))
 
     return trendiness
