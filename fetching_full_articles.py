@@ -33,6 +33,7 @@ from db_functions import (
 
 # забираем параметры дефолтной БД (также будет возможность переопределить их из main)
 DB_CHOICE = config.CURRENT_DB_ALIAS  # 'popular' (дефолт)
+DB_CHOICE = 'all'
 DB_PARAMS = config.get_db_params(DB_CHOICE)
 
 TABLE_NAME_ARTICLES = config.TABLE_NAME_ARTICLES
@@ -357,6 +358,7 @@ def SavingFullArticles_DB(fetched_articles, db_params, table_name):
     # ... а, придумал! можно спрашивать, какой тип того, что нам вернулось: если список, то всё Ок, если boolean - надо включить запасной план, ведь с бд не получилось...
     except Exception as e:
         print(f"Произошла ошибка: {e}")
+        print(traceback.format_exc())
         if conn:
             conn.rollback()
         return False
@@ -491,22 +493,42 @@ def parse_fullarticle_page(bs_tree, art_url):
         return None
 
     # разбираем весь текст по параграфам (.get_text() не юзаем, в новостях попадались карточки матчей)
-    full_text_html = full_article.find_all('p', class_='sb-paragraph sb-paragraph--regular')
+    # full_text_html = full_article.find_all('p', class_='sb-paragraph sb-paragraph--regular')
 
+    # апд.18.12 9:06 теперь предусмотрели ранее не встретившиеся заголовки... лол, прошло 3 месяца, и вот внезапно увидел, что не всё парсится у меня ))
+    SELECTOR = (
+        "p.sb-paragraph, .sb-subtitle"
+        )
+    # забираем все блоки с такими классами
+    blocks = full_article.select(SELECTOR)
+    
+    # и по-одному составляем текст статьи...
+    ftext = []
     full_text = ''
-    if not full_text_html:       
-        print(f'ПРОВЕРИТЬ: возможно, критично. Параграфов полной статьи не обнаружено на странице {art_url}, пропускаем её')     
+    if not blocks:       
+        print(f'ПРОВЕРИТЬ: возможно, критично. Параграфов и подзаголовков статьи не обнаружено на странице {art_url}, пропускаем её')     
         # 15.12 пока убрал возврат None, накопилось много статей просто без текста
         # return None
         
         # вместо остановки парса продолжаем дальше, но флаг поднимем
         is_parsing_ok = False
     else:
-        for paragraph in full_text_html:
-            full_text += paragraph.text + ' '
+        for item in blocks:    
+            is_type = item.get('type')
+            if is_type:
+                if is_type == 'subtitle':
+                    ftext.append("### "+item.text) # отметим заголовок маркдауном, пока не важен уровень заголовка, пусть 3 будет
+            else:
+                ftext.append(item.text)
+        # соберём листы блоков в одну полностатью
+        full_text = '\n\n'.join(ftext)      
+        # for paragraph in full_text_html:
+        #     full_text += paragraph.text + ' '
 
     # отделяем заголовок (я поставил просто перенос, иишка посоветовала добавить второй и чуток маркдауна:)
-    full_text = '# '+ art_title + '\n\n' + clean_parsed_text(full_text)
+    # full_text = '# '+ art_title + '\n\n' + clean_parsed_text(full_text)
+    # 18.12 в этой версии оставим переносы строк для фултекста - функция клин только их и уберёт
+    full_text = '# '+ art_title + '\n\n' + full_text
 
     chars_count = len(full_text) - 4 # поправка на хэш и 2 перевода строки, см. выше :) Кст: переводы строки СЧИТАЮТСЯ эа символы, поэтому не совсем точное тут...
     words_count = len(full_text.split()) - 1  # аналогично.
@@ -570,10 +592,11 @@ def parse_fullarticle_page(bs_tree, art_url):
                 tags_list.append(tag_dict)
             else:
                 print(f'У новостного тэга на странице {art_url} нет гиперссылки')
-        # Это апдейт - сразу переводим в json, чтобы беспроблемно закинуть в БД
-        tags_list = json.dumps(tags_list, ensure_ascii=False)
+    # Это апдейт - сразу переводим в json, чтобы беспроблемно закинуть в БД
+    #    19.12 из-за того, что перевод в джсон был в ветке else, пропустили баг, когда на выход уходил просто пустой лист... и только месяца через 2 он выдал ошибку при записи тэгов в таблицу, который долго разбирать пришлось )
+    tags_json = json.dumps(tags_list, ensure_ascii=False)
         
-    return (full_text, chars_count, words_count, tags_list, images_count, images_json), is_parsing_ok
+    return (full_text, chars_count, words_count, tags_json, images_count, images_json), is_parsing_ok
 
 # ----- вспомогательный генератор батчей -----
 
@@ -733,4 +756,4 @@ def main(articles_to_fetch=ARTICLES_TO_FETCH, db_choice=DB_CHOICE):
 
 
 if __name__ == '__main__':
-    svd_data, dd_links, success = main(articles_to_fetch=2000, db_choice='all')
+    svd_data, dd_links, success = main(articles_to_fetch=500, db_choice='all')
