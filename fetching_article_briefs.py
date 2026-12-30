@@ -1,40 +1,65 @@
+# %% [code] {"jupyter":{"outputs_hidden":false},"execution":{"iopub.status.busy":"2026-12-30T21:40:54.496281Z","iopub.execute_input":"2026-12-30T21:40:54.496572Z","iopub.status.idle":"2026-12-30T21:40:54.502174Z","shell.execute_reply.started":"2026-12-30T21:40:54.496539Z","shell.execute_reply":"2026-12-30T21:40:54.501050Z"}}
+# 4.12 для режима "парсить до даты" - проверка на корр. даты
+# ПЕРВЫМ ДЕЛОМ ПРОПИСАТЬ СИНХРОН ДЛЯ НОВЫХ КАНАЛОВ!!!1
+#  здесь будет попроще - просто вызвать update_channels_table с другими дб_парамс...
 
-# %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-# Скрипт для забирания кратких данных ("брифов") статей из "Популярного"
-# %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+# 2.12 10:30 И тут же DONE )) синхронизаиия айди каналов в БД, если у нас их две...
 
-# - предусмотрены разные режимы запуска, на Кэггл юзаем только Nпоследних
-# - нет :) //Сперва отправляемся в БД и забираем дату посл. записанной статьи
-# - Коннект к спортсу и парсим аккуратно, батчами по 20
-# - Если не получилось спарсить, выходим
-# - Заносим новые данные в БД
+# %% [markdown]
+# ## DONE. РАЗОБРАТЬСЯ! 14.12
+# 
+# спарсили 19000 брифов, и вот-те на...
+# 
+# ==================== Данные по статьям и блогам успешно выбраны ====================
+# 
+# 10144.7s	27	Успешное подключение к БД для записи брифов статей в таблицу articles_briefs
+# 
+# 10149.6s	28	Произошла ошибка: value too long for type character varying(255)
+# 
+# 10149.6s	29	.
+# 10149.6s	30	 Подробнее:
+# 
+# 10149.6s	31	Traceback (most recent call last):
+# 
+# 10149.6s	32	  File "/tmp/ipykernel_17/870567131.py", line 282, in SavingBriefsArt_DB
+# 
+# 10149.6s	33	    inserted_rows = execute_values(cursor, query, fetched_briefs, fetch=True)
+# 10149.6s	34	  File "/usr/local/lib/python3.13/dist-packages/psycopg2/extras.py", line 1299, in execute_values
+# 10149.6s	35	    cur.execute(b''.join(parts))
+# 10149.6s	36	    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+# 
+# 10149.6s	37	psycopg2.errors.StringDataRightTruncation: value too long for type character varying(255)
 
-import time
+# %% [code] {"jupyter":{"outputs_hidden":false},"execution":{"iopub.status.busy":"2026-12-30T21:40:54.503589Z","iopub.execute_input":"2026-12-30T21:40:54.503859Z","iopub.status.idle":"2026-12-30T21:40:54.520707Z","shell.execute_reply.started":"2026-12-30T21:40:54.503829Z","shell.execute_reply":"2026-12-30T21:40:54.519646Z"}}
+# Скрипт для забирания кратких данных ("брифов") статей
+
+# %% [code] {"jupyter":{"outputs_hidden":false},"execution":{"iopub.status.busy":"2026-12-30T21:40:54.769683Z","iopub.execute_input":"2026-12-30T21:40:54.770450Z","iopub.status.idle":"2026-12-30T21:41:16.847630Z","shell.execute_reply.started":"2026-12-30T21:40:54.770410Z","shell.execute_reply":"2026-12-30T21:41:16.846938Z"}}
+import json
 import math
+import re
 import random
 import requests
-import json
-import re
 import sys
+import time
 import traceback
 
 import pandas as pd
 import numpy as np
-from datetime import datetime, date, timezone, timedelta
 import psycopg2
+
+from datetime import datetime, date, timezone, timedelta
 from psycopg2.extras import execute_values
 
-# дошли руки до отдельного конфига, подрубаем!
 import config
+import db_functions as dbf
+# это тоже наши доп. функции
+from utils import timestamp_transforming
 
-# выносим функции работы с бд отдельно
-from db_functions import update_launches_table
+# конфиг + секретики .env, но крутим всё по-прежнему в кэгл)
 
-# вариант с конфигом и секретиками .env, то бишь по-взрослому (но крутим всё по-прежнему в кэгл, да)
-# фактически - выбор БД
+# тут фактически - выбор БД
 DB_CHOICE = config.CURRENT_DB_ALIAS  # 'popular' или "all"
 DB_PARAMS = config.get_db_params(DB_CHOICE)
-
 
 #|%%%%%%%%%%%%%%%%%%%%%%%%| ПАРАМЕТРЫ БД |%%%%%%%%%%%%%%%%%%%%%%%%|
 
@@ -45,18 +70,12 @@ TABLE_NAME_AUTHORS = config.TABLE_NAME_AUTHORS
 TABLE_NAME_CHANNELS = config.TABLE_NAME_CHANNELS
 TABLE_NAME_LAUNCHES = config.TABLE_NAME_LAUNCHES
 
-#|%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%|
-
-
 # |%%%%%%%%%%%%%%%%%%%%%% ПАРАМЕТРЫ ПАРСЕРА %%%%%%%%%%%%%%%%%%%%%%|
-
-# вариант с конфигом
 
 TIMESHIFT = config.BriefsParser.TIMESHIFT  # сдвиг стартовой точки парсера, по дефолту 24 часа
 ARGS_ALL_ARTICLES = config.get_parser_args(DB_CHOICE, TIMESHIFT)
 QUERY_BASE_URL = config.BriefsParser.QUERY_BASE_URL
 headers = config.BriefsParser.headers
-
 
 # |%%%%%%%%%%%%%%%%%% РЕЖИМ ПАРСИНГА ПО УМОЛЧАНИЮ %%%%%%%%%%%%%%%%%%%|
 
@@ -67,319 +86,21 @@ FRESH_START = config.FRESH_START   # == False
 PARSE_MODE = config.BriefsParser.PARSE_MODE
 PARSE_MODE = 'n_last_articles'
 # для режима "парсить до определённой даты" мы юзаем ту же переменную last_saved_ts, в которую кладём таймстемп даты из PARSE_UNTIL
-# PARSE_UNTIL = '2026-10-15 00:00'
 PARSE_UNTIL = config.BriefsParser.PARSE_UNTIL
 
 # для режима "скачать последние N статей" ('n_last_articles') нужно вручную задать след. константу
 # не забываем, что реальное кол-во забранных статей будет кратно десяти: задали 3 - получили 10, задали 11 - держите 20
-# ARTICLES_TO_FETCH = 40
 ARTICLES_TO_FETCH = config.BriefsParser.ARTICLES_TO_FETCH
-
-# простой фильтр для секции "все статьи" ("новые" для спортса). там много мусора, поэтому он имеет смысл
-# class ALL_ARTICLES_FILTER:
-#     likes = 1  # кол-во лайков должно быть больше этого числа, предельно мягко пока 
-#     total = 0  # НЕ ЮЗАЕТСЯ. чтобы не путать, на спортсе тотал = likes-dislikes
-#     dislikes = 0 # НЕ ЮЗАЕТСЯ
-
 ALL_ARTICLES_FILTER = config.ALL_ARTICLES_FILTER
-# |%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%|
 
 
 # =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=- #
-#   -----------  D B   F U N C T I O N S  --------------   #
+#   -----------------  П А Р С Е Р  --------------------   #
 # =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=- #
 
-# ----- забираем из БД названия каналов для дикта CHANNELS -----
 
-def GetChannelsFromDB(db_params, table_name):
-    '''
-    забираем из БД названия каналов, немного трансформируем их (ключи и значения местами меняем)
-    возвращаем в том виде, который используется в скрипте
-    '''
-
-    all_channels = None
-
-    try:
-        conn = psycopg2.connect(**db_params)
-        cursor = conn.cursor()
-
-        query = f"SELECT * FROM {table_name}"
-
-        cursor.execute(query)
-        channels_data = cursor.fetchall()
-        conn.commit()
-
-    except Exception as e:
-        print(f"не удалось получить данные по каналам из таблицы {table_name}. Произошла ошибка: {e}")
-        if conn:
-            conn.rollback()
-    finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): conn.close()
-
-    # сразу переводим каналы в такой дикт, какой юзается здесь в скрипте
-    try:
-        if channels_data and len(channels_data) > 0:
-            all_channels = {chan:id for (id, chan) in channels_data}
-            print('Успешно считали из БД и сохранили локально инфу о каналах CHANNELS')
-        else:
-            if not FRESH_START:
-                print('КРИТИЧНО: таблица с каналами, вероятно, пустая, без этой информации нельзя продолжать скрипт')
-                print('Если вы запустили парсеры с нуля, и хотите набирать собственный маппинг соответствий id->channels, перезапустите скрипт с флагом FRESH_START = True')
-                sys.exit()
-            else:
-                print('Таблица с каналами пустая или не получена, но проставлен флаг FRESH_START = True, поэтому продолжаем')
-                all_channels = {}
-    except Exception as e:
-        print('Возникли какие-то проблемы с данными по каналам из ДБ...')
-        if not FRESH_START:
-            print('...и поскольку не проставлен режим FRESH_START, продолжать не можем. Выход из скрипта')
-            sys.exit()
-        else:
-            print('...но проставлен флаг FRESH_START = True, поэтому продолжаем')
-            all_channels = {}
-
-    return all_channels
-
-
-# ----- отдаём дату последнего сохр. брифа в виде timestamp -----
-
-def GetLastSavedDate(db_params, table_name) -> int:
-    '''
-    отдаём дату последнего сохр. брифа статьи в виде timestamp (интовый)
-    '''
-
-    try:
-        conn = psycopg2.connect(**db_params)
-        cursor = conn.cursor()
-        sql_query = f'''
-        SELECT published_at FROM {table_name}
-        ORDER BY published_at DESC
-        LIMIT 1
-        '''
-        cursor.execute(sql_query)
-        raw_data = cursor.fetchall()
-    except Exception as e:
-        print(f'Не удалось подключиться или выполнить запрос в БД {table_name}. Ошибка {e}')
-        return None
-    finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): conn.close()
-
-    return int(raw_data[0][0].timestamp()) if raw_data else None # а если там пусто, а ты лезешь по индексу? во-от
-
-
-# ----- добавлям новое значение в табличку каналов -----
-
-def update_channels_table(db_params, table_name, new_channels):
-    '''
-    new_channels - лист из тьюплов (айди_канала, имя канала)
-    '''
-    try:
-        conn = psycopg2.connect(**db_params)
-        cursor = conn.cursor()
-        query = f"""
-            INSERT INTO {table_name} (
-                channel_id, channel_name
-            )
-            VALUES %s
-            ON CONFLICT (channel_id)
-            DO NOTHING
-            RETURNING channel_id, channel_name;
-        """
-        execute_values(cursor, query, new_channels)
-        inserted = [row for row in cursor]
-        conn.commit()
-        print(f"Вставленные новые записи: {inserted}")
-    except Exception as e:
-        print(f"Произошла ошибка: {e}")
-        if conn:
-            conn.rollback()
-        return False
-    finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): conn.close()
-            
-    return inserted
-
-
-# ----- выдаём айди канала по названию канала из урла и обновляем список, если канал раньше не встречался -----
-
-def get_channel_id_by_name(url):
-    '''
-    prev. version comment: "Эта штука нам нужна для того, чтобы вместо темы блога\канала сайта, например, "футбол" записывать числа 1, 2...
-    Чот наверное лишние усилия, ну да ладно, сделал и жаль удалять ))
-    крч,
-    берём урл статьи для блога на спортсе,
-    возвращаем число, соотв. виду спорта (сами определяем этот номер в глоб. словаре CHANNELS).
-    если канал не нашли в урле -> -1, если не нашли канал среди имеющихся - апдейтим словарь, записываем в файлик"
-
-    Актуальное:
-    То же самое, что и пред. версия функции, но "более взрослая" - если у нас уже есть БД,
-    логичнее хранить инфу "айди - название канала" ТАМ.
-
-    если канал не нашли в урле -> -1, если не нашли канал среди имеющихся - апдейтим и БД, и локальный словарь глобально
-    '''
-
-    # обязательно, будем изменять их туть
-    global CHANNELS
-
-    # достаём то, что между слэшами перед словом blogs
-    # пример актуального на 11.10.26 урла: 'https://www.sports.ru/football/blogs/3522667.html'
-    #    забыли в регулярке учесть дефис, из-за этого не узнали ice-skating )) fixed
-    id_matching = re.search(r"/([\w-]+)/blogs", url)
-    if id_matching:
-        sports_name = id_matching.group(1)
-    else:
-        print('ИСПРАВИТЬ: Структура урла для статей блогов поменялась, не найден вид спорта в урле', url)
-        return -1
-
-    channel_id = CHANNELS.get(sports_name)
-
-    if not channel_id:
-        print(f'Найден новый канал спорта: {sports_name}. Записываем его в базу данных!')
-        #костыль на костыле)) еслиб сразу писал в БД, автоинкремент поля - и все дела ))
-        channel_id = max(CHANNELS.values())+1 if CHANNELS.values() else 1  # иначе упадёт при пустой таблице и самом первом добавлении
-        try:
-            # обновляем таблицу
-            upd_res = update_channels_table(db_params=DB_PARAMS, table_name=TABLE_NAME_CHANNELS, new_channels=[(channel_id, sports_name),])
-
-            # костыль для авто-обновления и табл. каналов в ДРУГОЙ БД, чтобы не расходились...
-                # определяем имя бд, в которую НЕ пишем сейчас данные
-            opposite_db_alias = [item for item in config.DB_CHOICES.keys() if DB_CHOICE not in item]
-            DB_PARAMS_OPPOSITE = config.get_db_params(opposite_db_alias[0])
-            upd_res_sync = update_channels_table(DB_PARAMS_OPPOSITE, TABLE_NAME_CHANNELS, new_channels=[(channel_id, sports_name),])
-    
-            # обновляем и "локальный глобальный" дикт, ну вот так
-            CHANNELS.update({sports_name: channel_id})
-            print('Данные по каналам обновлены')
-        except Exception as e:
-            print('Не удалось записать новый канал в таблицу каналов в БД, для статьи будет использовано значение "-1". Ошибка', e)
-            return -1
-
-    return channel_id
-
-
-# ------- записываем данные по статьям -------
-
-def SavingBriefsArt_DB(fetched_briefs, db_params, table_name):
-    '''
-    записываем в БД, что там наскребли из общего канала блогов в очередной раз
-    '''
-    try:
-        conn = psycopg2.connect(**db_params)
-        cursor = conn.cursor()
-        print(f"Успешное подключение к БД для записи брифов статей в таблицу {table_name}")
-        query = f"""
-            INSERT INTO {table_name} (
-                channel_id, title, url, blog_id, authors_id, published_at, article_id
-            )
-            VALUES %s
-            ON CONFLICT (article_id)
-            DO NOTHING
-            RETURNING article_id
-        """
-        inserted_rows = execute_values(cursor, query, fetched_briefs, fetch=True)
-        inserted_ids = [row[0] for row in inserted_rows]
-        conn.commit()
-        print(f"Всего пришло записей: {len(fetched_briefs)}")
-        print(f"Вставлено новых записей: {len(inserted_ids)}")
-    except Exception as e:
-        err_text = traceback.format_exc()
-        print(f"Произошла ошибка: {e}.\n Подробнее:\n{err_text}")
-        if conn:
-            conn.rollback()
-        return False
-    finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): conn.close()
-
-    return True
-
-
-# ------- записываем данные по блогам -------
-
-def SavingBlogsData_DB(fetched_blog_briefs, db_params, table_name):
-    '''
-    записываем в БД данные по блогам (да, отдельная табличка для блогов есть)
-    СМОТРЮ ХОРОШЕНЬКО, И ДУМАЮ, ЧТО ПОСЛ. ДВЕ ФУНКЦИИ Ж ЛЕГКО ОБЪЕДИНИТЬ...
-    '''
-    try:
-        conn = psycopg2.connect(**db_params)
-        cursor = conn.cursor()
-        print(f"Успешно подключились к ДБ для записи инфы по блогам в таблицу {table_name}")
-        query = f"""
-            INSERT INTO {table_name} (
-                blog_slug, blog_id, blog_url, blog_name
-            )
-            VALUES %s
-            ON CONFLICT (blog_id)
-            DO NOTHING
-            RETURNING blog_id;
-        """
-        inserted_rows = execute_values(cursor, query, fetched_blog_briefs, fetch=True)
-        # DONE. ПОФИКСИТЬ! ВЫДАЁТ ДЛИНУ ПОСЛ. БАТЧА
-        # real_inserted = cursor.rowcount
-        # НИЖЕ - ЭТО ТОЖЕ ХРЕНЬ, NE DONE. ПОКАЗЫВАЕТ ПОСЛ. БАТЧ
-        # гуглоИИ советует fetch=True НЕ ПОМОГЛО
-        #  LOL всё вышло тупее - надо забирать результ ИЗ ЭКЗЕКЬЮТ (при фетч=тру), а не из курсора... не прошло и месяца, разобрались! :D
-        inserted_ids = [row[0] for row in inserted_rows]
-        conn.commit()
-        print(f"Всего пришло записей: {len(fetched_blog_briefs)}")
-        print(f"Вставлено новых записей: {len(inserted_ids)}")
-    except Exception as e:
-        print(f"Произошла ошибка: {e}")
-        if conn:
-            conn.rollback()
-        return False
-    finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): conn.close()
-
-    return True
-
-
-# ------- записываем данные по авторам -------
-
-def SavingAuthorsData_DB(fetched_authors, db_params, table_name):
-    '''
-    записываем в БД инфу про авторов (пока просто имя :)
-    наконец-то это сделал, пару недель собирался )
-    '''
-    try:
-        conn = psycopg2.connect(**db_params)
-        cursor = conn.cursor()
-        print(f"Успешное подключение к БД для записи инфы про авторов в таблицу {table_name}")
-        query = f"""
-            INSERT INTO {table_name} (
-                authors_id, name
-            )
-            VALUES %s
-            ON CONFLICT (authors_id)
-            DO NOTHING
-            RETURNING authors_id;
-        """
-        inserted_rows = execute_values(cursor, query, fetched_authors, fetch=True)
-        inserted_ids = [row[0] for row in inserted_rows]
-        conn.commit()
-        print(f"Всего пришло записей по авторам: {len(fetched_authors)}")
-        print(f"Вставлено новых записей: {len(inserted_ids)}")
-    except Exception as e:
-        print(f"Произошла ошибка! {e}")
-        err_text = traceback.format_exc() # трассировка до ошибки
-        print(f"Подробнее:\n{err_text}")
-        if conn:
-            conn.rollback()
-        return False
-    finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): conn.close()
-
-    return True
-
-# ВТОРОЙ ПОЛНОТЕКСТ-ПАРСЕР: для блогов. "Бесконечная" лента, изначально подгружается 15 статей.
-# КСТАТИ тоже ВАЖНЫЙ МОМЕНТ!
-# Таймстемпы из джсона - они по нулю UTC, то есть на 3 часа меньше реальной даты публикации
+# ВТОРОЙ ПОЛНОТЕКСТ-ПАРСЕР: для блогов. "Бесконечная" лента, изначально подгружается 10 статей.
+# КСТАТИ тоже ВАЖНЫЙ МОМЕНТ! Таймстемпы из джсона - они по нулю UTC, то есть на 3 часа меньше реальной даты публикации
 
 def EndlessFeedDownloading(n_articles=10, last_saved_ts=None) -> list:
     '''
@@ -391,8 +112,6 @@ def EndlessFeedDownloading(n_articles=10, last_saved_ts=None) -> list:
     iteration = 0
     # в одной "порции" бесконечной ленты блогостатей - 10 айтемов
     #  => для "не круглых" значений articles_to_fetch реально забранное кол-во статей будет кратно 10
-    # апд НЕАКТУАЛЬНО в тек. версии
-    # pages_count = math.ceil(articles_to_fetch / 10)
 
     print(f'{"="*15} Запускаем парсер для сбора брифов статей из блогов {"="*15}')
     print(f'Режим парсинга: {PARSE_MODE}')
@@ -404,6 +123,9 @@ def EndlessFeedDownloading(n_articles=10, last_saved_ts=None) -> list:
         is_connection_ok = True
         # кол-во попыток коннекта
         attempts = 0
+            # скрытый рычаг, чтобы подтягивать данные старше какого-либо периода, т.к. режима парсить "вглубь от" нет
+        # ARGS_ALL_ARTICLES['feeding']['last_published'] = timestamp_transforming(date_string='10.10.2026 23:59:00')
+
         # переписал с цикла for - так просто удобнее реализовать разные режимы скрейпинга (посл. N статей, до посл. сохранённого и т.п...)
         # крч чтоб помнить: одна итерация цикла - ОДНА ПОРЦИЯ подгружаемых статей, это 10 штук
         while True:
@@ -422,7 +144,7 @@ def EndlessFeedDownloading(n_articles=10, last_saved_ts=None) -> list:
                         print('ВАЖНО: проблемы со связью, не удалось подключиться больше 3 раз')
                         break
                     else:
-                        time.sleep(random.uniform(2, 5))
+                        time.sleep(random.uniform(7, 10))
                         continue
 
                 # на этот раз всё просто - у нас в ответе чистейшей воды джейсончик без всякой хтмльщины!
@@ -456,8 +178,8 @@ def EndlessFeedDownloading(n_articles=10, last_saved_ts=None) -> list:
                     print(len(all_articles), end='... ')
 
                 # если скрипт запускается даже раз в неделю, это условие не должно выполняться, но для цикла while стоп необходим...
-                if iteration > 1000:
-                    print('ВАЖНО: Достигли макс. значения глубины парсинга за один запуск: 1000 порций брифов (1000x10).')
+                if iteration > 2000:
+                    print('ВАЖНО: Достигли макс. значения глубины парсинга за один запуск: 2000 порции брифов (2000x10 статей).')
                     break
 
                 ARGS_ALL_ARTICLES['feeding']['last_published'] = data.get('last_published')
@@ -466,7 +188,7 @@ def EndlessFeedDownloading(n_articles=10, last_saved_ts=None) -> list:
                 print(f"\nСетевая ошибка: {e}")
 
             iteration += 1
-            time.sleep(random.uniform(3, 6))
+            time.sleep(random.uniform(4, 7))
 
     return all_articles, is_connection_ok
 
@@ -481,13 +203,21 @@ def picking_briefs_data(all_articles):
     if all_articles:
         try:
             for post in all_articles:
+                # for aut in post.get('authors', []):
+                #     author_id = aut['id']
+                    
+                #     if author_id not in [1117486577, 1117472477]:
+                #         continue
+                #     else:
+                #         print(author_id)
+                    
                 # простейший фильтр от ии-спама и всяких ставок, кол-во лайков больше заданного (1 на момент парсинга 30.11)
                 # также напомню: мы НЕ берём голоса в базу на этом этапе! в бд их вообще нет, мы забираем голоса только на этапе Анализа... это даёт точную картину в моменте 
                 article_rating = post.get('rating')
                 if article_rating:
                     article_likes = article_rating.get('plus')
                     if article_likes is not None:
-                        if int(article_likes) <= ALL_ARTICLES_FILTER.likes:
+                        if int(article_likes) < ALL_ARTICLES_FILTER.likes:
                             continue    # cutted by filter, continu...
                     else:
                         print(f'ВАЖНО: нашли дикт rating, но его значение plus куда-то пропало... Проверьте бриф:\n{post}')                  
@@ -508,7 +238,7 @@ def picking_briefs_data(all_articles):
                     if author_id:
                         authors_ids.append(author_id)
                         authors_data_to_save.add(tuple([author_id, aut.get('nick')]))
-                channel_id = get_channel_id_by_name(article_url)
+                channel_id = dbf.get_channel_id_by_name(article_url)
 
                 # сразу формируем список из тьюплов, проще вносить в нашу БД
 
@@ -570,7 +300,7 @@ def main(
 
     # режим работы влияет на то, какую дату будем брать как последнюю сохранённую
     if parse_mode == 'till_last_saved':
-        last_saved_ts = GetLastSavedDate(DB_PARAMS, TABLE_NAME_ARTICLES)
+        last_saved_ts = dbf.get_last_saved_date(DB_PARAMS, TABLE_NAME_ARTICLES)
         if not last_saved_ts:
             print('Не удалось получить дату последнего сохранённого брифа. Переключаем режим в n_last_article')
             PARSE_MODE = 'n_last_articles'
@@ -589,7 +319,9 @@ def main(
 
     # v.22ноября - забираем каналы ИЗ БД и перекидываем их в глобальный дикт для удобства
     global CHANNELS
-    CHANNELS = GetChannelsFromDB(DB_PARAMS, TABLE_NAME_CHANNELS)
+    CHANNELS = dbf.get_channels_from_db(DB_PARAMS, TABLE_NAME_CHANNELS)
+    # 31.12 таким способом прокидываем каналы в скрипт с функциями для БД
+    dbf.init_channels(CHANNELS)
 
     # --- ПОГНАЛИ ПАРСИТЬ ---
     # в connect_success пока не делаем различий между проблемами коннекта и парсинга
@@ -598,7 +330,7 @@ def main(
     # если не набрали статей, сразу выходим
     if len(arts) == 0:
         print('ВАЖНО: Cтатьи получить не удалось, выходим.')
-        update_launches_table(
+        dbf.update_launches_table(
             DB_PARAMS, TABLE_NAME_LAUNCHES, 'fetching_article_briefs', 
             connect_success, articles_to_fetch
         )    
@@ -606,12 +338,12 @@ def main(
     else:
         data_to_save = picking_briefs_data(arts)
         # articles_data_to_save
-        SavingBriefsArt_DB(data_to_save[0], DB_PARAMS, TABLE_NAME_ARTICLES)
+        dbf.saving_briefs_art_db(data_to_save[0], DB_PARAMS, TABLE_NAME_ARTICLES)
         # blogs_data_to_save
-        SavingBlogsData_DB(data_to_save[1], DB_PARAMS, TABLE_NAME_BLOGS)
+        dbf.saving_blogs_data_db(data_to_save[1], DB_PARAMS, TABLE_NAME_BLOGS)
         # authors_data_to_save, БД спокойно кушает множества при вставке, можно не отправлять списком
-        SavingAuthorsData_DB(data_to_save[2], DB_PARAMS, TABLE_NAME_AUTHORS)
-        update_launches_table(
+        dbf.saving_authors_data_db(data_to_save[2], DB_PARAMS, TABLE_NAME_AUTHORS)
+        dbf.update_launches_table(
             DB_PARAMS, TABLE_NAME_LAUNCHES, 'fetching_article_briefs', 
             connect_success, articles_to_fetch
         )  
@@ -619,7 +351,93 @@ def main(
 
 
 if __name__ == '__main__':
-    saved_data, is_success = main()
+    saved_data, is_success = main(parse_mode='n_last_articles', 
+                                  articles_to_fetch=160, db_choice='all') # popular - запускается по дефолту, если отдельно скрипт стартовать!
 
-#db_choice='all' - для оркестра
-# !popular - запускается по дефолту, если отдельно скрипт стартовать!
+# %% [code] {"execution":{"iopub.status.busy":"2026-12-30T21:41:16.849034Z","iopub.execute_input":"2026-12-30T21:41:16.849393Z","iopub.status.idle":"2026-12-30T21:41:16.853176Z","shell.execute_reply.started":"2026-12-30T21:41:16.849372Z","shell.execute_reply":"2026-12-30T21:41:16.852207Z"}}
+# is_success
+
+# %% [code]
+
+
+# %% [markdown]
+# Та самая ошибка с превышением длины поля...
+# 
+# 
+# 10144.7s	27	Успешное подключение к БД для записи брифов статей в таблицу articles_briefs
+# 
+# 10149.6s	28	Произошла ошибка: value too long for type character varying(255)
+# 
+# 10149.6s	29	.
+# 10149.6s	30	 Подробнее:
+# 
+# 10149.6s	31	Traceback (most recent call last):
+# 
+# 10149.6s	32	  File "/tmp/ipykernel_17/870567131.py", line 282, in SavingBriefsArt_DB
+# 
+# 10149.6s	33	    inserted_rows = execute_values(cursor, query, fetched_briefs, fetch=True)
+# 10149.6s	34	  File "/usr/local/lib/python3.13/dist-packages/psycopg2/extras.py", line 1299, in execute_values
+# 10149.6s	35	    cur.execute(b''.join(parts))
+# 10149.6s	36	    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+# 
+# 10149.6s	37	psycopg2.errors.StringDataRightTruncation: value too long for type character varying(255)
+
+# %% [markdown]
+# 15.12 3:28 Начинаю расследование!
+# 
+# Вчера спарсил 19000 брифов - а это месяца три, думал забрал с апреля по почти начало года... но на этапе вставки всё отвалилось! Причина - недоинжиниринг табличек в БД... дауж. В дальнейшем хорошо бы имплементировать запись в БД напарсенной инфы через каждые например 1000 айтемов - чтобы вот так впустую 8 часов работы не пропадали
+# 
+# Что же там вылезло за пределы 255? проверяю в БД размеры, скорее всего это тайтл - название статьи
+# 
+# есть также
+# - название тэга tag_name
+# - урл блога blog_url 
+# 
+# Что-то из этих трёх...
+# 
+# 
+
+# %% [markdown]
+# #### 7:27ам Барабанная дробь...
+# 
+# ступил, заново запустил парсер на 500 статей, хотя сохранёнка-то у меня уже была, мог сразу же найти виновника... ну да ладно. А так сделал несколко заходов, сначала по 1000-2000, а потом по 500, и вот в начале мартовских данных отыскал виновника.
+# 
+# иии... это конечно был заголовк)
+# 
+# for cnt, title in enumerate(dat[1]):
+#     if len(title)>254:
+#         print(title, '\nДлина заголовка:', len(title))
+#         display(dat.iloc[cnt])
+# 
+# 
+# Внезапный совет, который Криштиану Роналду дал Войчеху Шченсны: «Мой друг, который сейчас играет в Саудовской Аравии, однажды сказал мне, что важно оставаться в футболе как можно больше, чтобы заработать достаточно, чтобы не оказаться на телевидении после выхода на пенсию» 
+# 
+# --->>>  **Длина заголовка: 273**  <<<-----
+# 
+# 0                                                    1
+# 1    Внезапный совет, который Криштиану Роналду дал...
+# 2    https://www.sports.ru/football/blogs/3127743.html
+# 3                                              91876.0
+# 4                                         [1033865018]
+# 5                                  2023-04-03 18:30:58
+# 6                                              3127743
+# 
+# 
+# 273 символа! моя табличка в БД такого не знает ))
+# ну что ж, век живи - век учись )
+# 
+# Поставлю-ка var на 512 символов - уж больше-то некуда, правда ведь, Спортс? :)
+# 
+# 
+# 8:50 всё пофиксил, запускаю заново парс брифов!
+
+# %% [markdown]
+# DONE 8:50.  15.12 ПЕРЕДЕЛАТЬ ПОЛЕ ТАЙТЛ ИЗ 255 В 512 ПО СИМВОЛАМ
+# 
+# В ТАБЛИЧКЕ ДЛЯ БРИФОВ
+# 
+# Исправлено простым запросом
+# 
+# query= f'ALTER TABLE {TABLE_NAME_ARTICLES} ALTER COLUMN title TYPE VARCHAR(512);'
+
+# %% [code]
